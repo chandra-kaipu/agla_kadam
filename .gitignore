@@ -1,0 +1,24 @@
+# Gradle & Android
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+keystore.properties
+.idea/
+*.iml
+
+# Python Backend
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+*.egg-info/
+.pytest_cache/
+
+# OS & Temp
+.DS_Store
+Thumbs.db
