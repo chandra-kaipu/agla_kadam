@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # AglaKadam (FormSaathi)
 
 Production-oriented, voice-first Android assistant helping elderly Indian users (`55+`) complete **Bank**, **RTO (Car)**, and **Police Station** paper forms independently in **Telugu (`te-IN`)**, **Hindi (`hi-IN`)**, and **English (`en-IN`)**.
@@ -21,3 +22,6 @@ This application is a personal form-filling helper and practice guide. It is **N
 8. **Stage 8:** Car (Learner License + road-sign mock test, Renewal + Age 40+ Form 1A rule, Ownership Transfer) and Police (Lost Item guide, slot-based Written Complaint + localized Noto-font PDF).
 9. **Stage 9:** Official source freshness checks, full offline/error/permission recovery with spoken next steps, 30-form report, and elderly user testing protocol.
 10. **Stage 10:** Production hardening, signed AAB build, Privacy Policy, Play Data Safety form, and Play Store publishing steps.
+=======
+# agla_kadam
+>>>>>>> 381c6036f98368533c89ee37068ae4dc177535e5
