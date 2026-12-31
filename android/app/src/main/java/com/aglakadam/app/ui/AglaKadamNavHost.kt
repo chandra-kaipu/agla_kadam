@@ -21,9 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -39,6 +37,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.aglakadam.app.core.i18n.StringCatalog
 import com.aglakadam.app.core.model.ServiceDestination
+import com.aglakadam.app.core.model.ThemeMode
 import com.aglakadam.app.core.navigation.AglaKadamRoutes
 import com.aglakadam.app.core.ui.components.PersistentBottomBar
 import com.aglakadam.app.core.ui.components.PersistentTopBar
@@ -47,9 +46,15 @@ import com.aglakadam.app.core.ui.theme.AglaKadamTheme
 import com.aglakadam.app.core.ui.theme.LocalAglaKadamPalette
 import com.aglakadam.app.feature.bank.BankScreen
 import com.aglakadam.app.feature.car.CarScreen
+import com.aglakadam.app.feature.car.DlRenewalExpiryScreen
+import com.aglakadam.app.feature.car.LearnerLicenseMockTestScreen
 import com.aglakadam.app.feature.checklist.ServiceChecklistScreen
+import com.aglakadam.app.feature.guided.GuidedFormFillScreen
+import com.aglakadam.app.feature.guided.ReviewAndCounterScreen
 import com.aglakadam.app.feature.help.HelpScreen
 import com.aglakadam.app.feature.home.HomeScreen
+import com.aglakadam.app.feature.police.ComplaintPdfBuilderScreen
+import com.aglakadam.app.feature.police.LostItemBuilderScreen
 import com.aglakadam.app.feature.police.PoliceScreen
 import com.aglakadam.app.feature.profile.LocalProfileScreen
 import com.aglakadam.app.feature.scan.ScanWorkspaceScreen
@@ -64,7 +69,7 @@ fun AglaKadamNavHost(
     val loadedPrefs by viewModel.prefs.collectAsStateWithLifecycle()
     val prefs = loadedPrefs
     if (prefs == null) {
-        AglaKadamTheme(themeMode = com.aglakadam.app.core.model.ThemeMode.SYSTEM) {
+        AglaKadamTheme(themeMode = ThemeMode.SYSTEM) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -77,14 +82,15 @@ fun AglaKadamNavHost(
     val localProfile by viewModel.localProfile.collectAsStateWithLifecycle()
     val savedDrafts by viewModel.savedDrafts.collectAsStateWithLifecycle()
     val scanState by viewModel.scanState.collectAsStateWithLifecycle()
+    val activeAnalysis by viewModel.activeAnalysis.collectAsStateWithLifecycle()
+    val activeBoxIndex by viewModel.activeBoxIndex.collectAsStateWithLifecycle()
+    val guidedAnswers by viewModel.guidedAnswers.collectAsStateWithLifecycle()
+    val isAnalyzingForm by viewModel.isAnalyzingForm.collectAsStateWithLifecycle()
+    val analysisError by viewModel.analysisError.collectAsStateWithLifecycle()
     val voiceMuted by viewModel.voiceMuted.collectAsStateWithLifecycle()
     val counterBrightMode by viewModel.counterBrightMode.collectAsStateWithLifecycle()
     val backendStatus by viewModel.backendStatus.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.statusBannerMessage.collectAsStateWithLifecycle()
-
-    LaunchedEffect(counterBrightMode) {
-        onCounterModeWindowUpdate(counterBrightMode)
-    }
 
     val strings = StringCatalog.forLanguage(prefs.language)
     val startDestination = remember {
@@ -94,9 +100,18 @@ fun AglaKadamNavHost(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: startDestination
 
+    val autoAwakeOnGuided = currentRoute == AglaKadamRoutes.GUIDED_FILL_PATTERN
+    LaunchedEffect(counterBrightMode, autoAwakeOnGuided) {
+        onCounterModeWindowUpdate(counterBrightMode || autoAwakeOnGuided)
+    }
+
     val canGoBack = navController.previousBackStackEntry != null
     val isPoliceContext = currentRoute == AglaKadamRoutes.POLICE ||
-        (currentRoute == AglaKadamRoutes.CHECKLIST_PATTERN &&
+        currentRoute == AglaKadamRoutes.LOST_ITEM ||
+        currentRoute == AglaKadamRoutes.COMPLAINT_PDF ||
+        ((currentRoute == AglaKadamRoutes.CHECKLIST_PATTERN ||
+            currentRoute == AglaKadamRoutes.GUIDED_FILL_PATTERN ||
+            currentRoute == AglaKadamRoutes.REVIEW_COUNTER_PATTERN) &&
             backStackEntry?.arguments?.getString("serviceCode")?.startsWith("POLICE_") == true)
 
     val spokenForScreen = remember(currentRoute, backStackEntry, strings) {
@@ -110,6 +125,10 @@ fun AglaKadamNavHost(
             AglaKadamRoutes.HELP -> "${strings.help}. ${strings.helpIntro}"
             AglaKadamRoutes.PROFILE -> "${strings.localProfileTitle}. ${strings.localProfilePrivacyNote}"
             AglaKadamRoutes.SCAN_PATTERN -> "${strings.scanPanelTitle}. ${strings.scanPanelSubtitle}"
+            AglaKadamRoutes.LL_MOCK_TEST -> "Learner License Mock Test."
+            AglaKadamRoutes.DL_EXPIRY -> "Driving License Expiry Checker."
+            AglaKadamRoutes.LOST_ITEM -> strings.policeLostItem
+            AglaKadamRoutes.COMPLAINT_PDF -> strings.policeComplaint
             else -> {
                 val code = backStackEntry?.arguments?.getString("serviceCode")
                 val dest = AglaKadamRoutes.parseDestination(code)
@@ -210,7 +229,7 @@ fun AglaKadamNavHost(
                                 onResumeDraft = { draft ->
                                     viewModel.resumeScanDraft(draft)
                                     val dest = AglaKadamRoutes.parseDestination(draft.serviceCode)
-                                    navController.navigate(AglaKadamRoutes.scan(dest))
+                                    navController.navigate(AglaKadamRoutes.guidedFill(dest))
                                 },
                                 onBank = { navController.navigate(AglaKadamRoutes.BANK) },
                                 onCar = { navController.navigate(AglaKadamRoutes.CAR) },
@@ -267,11 +286,24 @@ fun AglaKadamNavHost(
                                 strings = strings,
                                 counterBrightMode = counterBrightMode,
                                 voiceMuted = voiceMuted,
+                                voiceSpeaker = viewModel.voiceSpeaker,
                                 onToggleBrightMode = { viewModel.toggleCounterBrightMode() },
                                 onToggleMute = { viewModel.toggleVoiceMute() },
                                 onOpenScanner = { formName ->
                                     viewModel.startNewScanSession(dest.name, formName)
                                     navController.navigate(AglaKadamRoutes.scan(dest))
+                                },
+                                onStartGuidedOfflineTemplate = { formName ->
+                                    viewModel.startNewScanSession(dest.name, formName)
+                                    viewModel.startOfflineTemplateSession(dest, formName)
+                                    navController.navigate(AglaKadamRoutes.guidedFill(dest))
+                                },
+                                onOpenLearnerMockTest = { navController.navigate(AglaKadamRoutes.LL_MOCK_TEST) },
+                                onOpenDlExpiryChecker = { navController.navigate(AglaKadamRoutes.DL_EXPIRY) },
+                                onOpenLostItemBuilder = { navController.navigate(AglaKadamRoutes.LOST_ITEM) },
+                                onOpenComplaintPdfBuilder = { navController.navigate(AglaKadamRoutes.COMPLAINT_PDF) },
+                                onCacheVolatileTransferAccount = { acc ->
+                                    viewModel.putVolatileBankTransferValue("Beneficiary Account Number", acc)
                                 },
                                 onSpeakText = { text -> viewModel.speak(text, prefs.language) }
                             )
@@ -287,6 +319,8 @@ fun AglaKadamNavHost(
                                 scanState = scanState,
                                 strings = strings,
                                 scanStorage = viewModel.scanStorage,
+                                isAnalyzing = isAnalyzingForm,
+                                analysisError = analysisError,
                                 onAddCapturedBitmaps = { bitmaps ->
                                     viewModel.addCapturedBitmaps(bitmaps, strings)
                                 },
@@ -294,9 +328,124 @@ fun AglaKadamNavHost(
                                 onRemovePage = { page -> viewModel.removeScanPage(page) },
                                 onFormNameChange = { name -> viewModel.updateScanFormName(name) },
                                 onConfirmAndSaveScan = {
-                                    viewModel.confirmAndSaveScanSession(strings.profileSavedNotice)
+                                    viewModel.analyzeAndStartGuidedFill { dest ->
+                                        navController.navigate(AglaKadamRoutes.guidedFill(dest))
+                                    }
+                                },
+                                onFallbackOfflineTemplate = {
+                                    viewModel.fallbackToOfflineTemplateAndStart { dest ->
+                                        navController.navigate(AglaKadamRoutes.guidedFill(dest))
+                                    }
                                 },
                                 onSpeakMessage = { text -> viewModel.speak(text, prefs.language) }
+                            )
+                        }
+                    }
+
+                    composable(
+                        route = AglaKadamRoutes.GUIDED_FILL_PATTERN,
+                        arguments = listOf(navArgument("serviceCode") { type = NavType.StringType })
+                    ) { entry ->
+                        val dest = AglaKadamRoutes.parseDestination(entry.arguments?.getString("serviceCode"))
+                        val currentAnalysis = activeAnalysis
+                        if (currentAnalysis != null) {
+                            ScrollCenteredCanvas(minViewportHeight) {
+                                GuidedFormFillScreen(
+                                    analysis = currentAnalysis,
+                                    pages = scanState.pages,
+                                    activeBoxIndex = activeBoxIndex,
+                                    answersByFieldId = guidedAnswers,
+                                    localProfile = localProfile,
+                                    language = prefs.language,
+                                    strings = strings,
+                                    scanStorage = viewModel.scanStorage,
+                                    voiceSpeaker = viewModel.voiceSpeaker,
+                                    onSaveBoxAnswer = { field, answer ->
+                                        viewModel.saveBoxAnswer(field, answer)
+                                    },
+                                    onNextBox = { viewModel.nextBox() },
+                                    onPrevBox = { viewModel.previousBox() },
+                                    onRescanRequested = { navController.popBackStack() },
+                                    onFinishToReview = {
+                                        navController.navigate(AglaKadamRoutes.reviewCounter(dest))
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    composable(
+                        route = AglaKadamRoutes.REVIEW_COUNTER_PATTERN,
+                        arguments = listOf(navArgument("serviceCode") { type = NavType.StringType })
+                    ) { entry ->
+                        val dest = AglaKadamRoutes.parseDestination(entry.arguments?.getString("serviceCode"))
+                        val currentAnalysis = activeAnalysis
+                        if (currentAnalysis != null) {
+                            ScrollCenteredCanvas(minViewportHeight) {
+                                ReviewAndCounterScreen(
+                                    destination = dest,
+                                    analysis = currentAnalysis,
+                                    answersByFieldId = guidedAnswers,
+                                    language = prefs.language,
+                                    selectedState = prefs.selectedState,
+                                    strings = strings,
+                                    onSpeakSummary = { text -> viewModel.speak(text, prefs.language) },
+                                    onFinishHome = {
+                                        navController.navigate(AglaKadamRoutes.HOME) {
+                                            popUpTo(AglaKadamRoutes.HOME) { inclusive = true }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    composable(AglaKadamRoutes.LL_MOCK_TEST) {
+                        ScrollCenteredCanvas(minViewportHeight) {
+                            LearnerLicenseMockTestScreen(
+                                language = prefs.language,
+                                onSpeakText = { text -> viewModel.speak(text, prefs.language) },
+                                onBackToGuidance = { navController.popBackStack() }
+                            )
+                        }
+                    }
+
+                    composable(AglaKadamRoutes.DL_EXPIRY) {
+                        ScrollCenteredCanvas(minViewportHeight) {
+                            DlRenewalExpiryScreen(
+                                language = prefs.language,
+                                selectedState = prefs.selectedState,
+                                strings = strings,
+                                onSpeakText = { text -> viewModel.speak(text, prefs.language) },
+                                onOpenScanner = {
+                                    viewModel.startNewScanSession(
+                                        ServiceDestination.CAR_DL_RENEWAL.name,
+                                        "RTO Form 2 (DL Renewal)"
+                                    )
+                                    navController.navigate(AglaKadamRoutes.scan(ServiceDestination.CAR_DL_RENEWAL))
+                                }
+                            )
+                        }
+                    }
+
+                    composable(AglaKadamRoutes.LOST_ITEM) {
+                        ScrollCenteredCanvas(minViewportHeight) {
+                            LostItemBuilderScreen(
+                                strings = strings,
+                                onSpeakText = { text -> viewModel.speak(text, prefs.language) }
+                            )
+                        }
+                    }
+
+                    composable(AglaKadamRoutes.COMPLAINT_PDF) {
+                        ScrollCenteredCanvas(minViewportHeight) {
+                            ComplaintPdfBuilderScreen(
+                                language = prefs.language,
+                                localProfile = localProfile,
+                                strings = strings,
+                                aiConsentGranted = prefs.aiConsentGranted,
+                                backendClient = viewModel.backendClient,
+                                voiceSpeaker = viewModel.voiceSpeaker
                             )
                         }
                     }

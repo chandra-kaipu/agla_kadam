@@ -15,6 +15,7 @@ class SensitiveFieldPolicyTest {
         val blockedLabels = listOf(
             "Enter OTP",
             "ATM PIN",
+            "Enter PIN",
             "Card CVV",
             "UPI MPIN",
             "Netbanking Password"
@@ -27,6 +28,8 @@ class SensitiveFieldPolicyTest {
             assertTrue(SensitiveFieldPolicy.isForbiddenCredentialRequest(label))
             assertFalse(SensitiveFieldPolicy.canPersistToDisk(label))
         }
+        assertTrue(SensitiveFieldPolicy.canPersistToDisk("6-Digit PIN Code"))
+        assertTrue(SensitiveFieldPolicy.canPersistToDisk("Address with PIN code"))
     }
 
     @Test

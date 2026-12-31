@@ -5,12 +5,23 @@ import android.graphics.Bitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aglakadam.app.AglaKadamApp
+import com.aglakadam.app.core.data.catalog.OfflineFormTemplates
 import com.aglakadam.app.core.data.local.FormDraftEntity
 import com.aglakadam.app.core.data.local.LocalProfileEntity
 import com.aglakadam.app.core.i18n.AppStrings
+import com.aglakadam.app.core.model.AppErrorCatalog
+import com.aglakadam.app.core.model.AppErrorKind
+import com.aglakadam.app.core.model.AppErrorRecovery
 import com.aglakadam.app.core.model.AppLanguage
+import com.aglakadam.app.core.model.DetectedFormField
+import com.aglakadam.app.core.model.FormAnalysisResponse
+import com.aglakadam.app.core.model.ServiceDestination
 import com.aglakadam.app.core.model.ThemeMode
+import com.aglakadam.app.core.navigation.AglaKadamRoutes
+import com.aglakadam.app.core.network.BackendClient
+import com.aglakadam.app.core.pdf.ComplaintPdfGenerator
 import com.aglakadam.app.core.preferences.UserPreferencesState
+import com.aglakadam.app.core.safety.SensitiveFieldPolicy
 import com.aglakadam.app.core.scanning.LiveScanGuidance
 import com.aglakadam.app.core.scanning.PrecheckOutcome
 import com.aglakadam.app.core.scanning.PrivacyInspectionResult
@@ -18,7 +29,9 @@ import com.aglakadam.app.core.scanning.PrivacyScanVerdict
 import com.aglakadam.app.core.scanning.ScanSessionState
 import com.aglakadam.app.core.scanning.ScanStorage
 import com.aglakadam.app.core.scanning.ScannedFormPage
+import com.aglakadam.app.core.voice.StageOneVoiceSpeaker
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +60,12 @@ class AglaKadamAppViewModel(application: Application) : AndroidViewModel(applica
 
     val scanStorage: ScanStorage
         get() = container.scanStorage
+
+    val voiceSpeaker: StageOneVoiceSpeaker
+        get() = container.voiceSpeaker
+
+    val backendClient: BackendClient
+        get() = container.backendClient
 
     val prefs: StateFlow<UserPreferencesState?> = container.preferencesRepository.preferences
         .stateIn(
@@ -77,6 +96,21 @@ class AglaKadamAppViewModel(application: Application) : AndroidViewModel(applica
         )
     )
     val scanState: StateFlow<ScanSessionState> = _scanState.asStateFlow()
+
+    private val _activeAnalysis = MutableStateFlow<FormAnalysisResponse?>(null)
+    val activeAnalysis: StateFlow<FormAnalysisResponse?> = _activeAnalysis.asStateFlow()
+
+    private val _activeBoxIndex = MutableStateFlow(0)
+    val activeBoxIndex: StateFlow<Int> = _activeBoxIndex.asStateFlow()
+
+    private val _guidedAnswers = MutableStateFlow<Map<String, String>>(emptyMap())
+    val guidedAnswers: StateFlow<Map<String, String>> = _guidedAnswers.asStateFlow()
+
+    private val _isAnalyzingForm = MutableStateFlow(false)
+    val isAnalyzingForm: StateFlow<Boolean> = _isAnalyzingForm.asStateFlow()
+
+    private val _analysisError = MutableStateFlow<AppErrorRecovery?>(null)
+    val analysisError: StateFlow<AppErrorRecovery?> = _analysisError.asStateFlow()
 
     private val _voiceMuted = MutableStateFlow(false)
     val voiceMuted: StateFlow<Boolean> = _voiceMuted.asStateFlow()
@@ -139,11 +173,22 @@ class AglaKadamAppViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun startNewScanSession(serviceCode: String, defaultFormName: String) {
+        _analysisError.value = null
+        _guidedAnswers.value = emptyMap()
+        _activeBoxIndex.value = 0
         _scanState.value = ScanSessionState(
             sessionId = UUID.randomUUID().toString(),
             serviceCode = serviceCode,
             formDisplayName = defaultFormName
         )
+    }
+
+    fun startOfflineTemplateSession(destination: ServiceDestination, customName: String? = null) {
+        val lang = prefs.value?.language ?: AppLanguage.ENGLISH
+        val template = OfflineFormTemplates.templateForService(destination, lang, customName)
+        _activeAnalysis.value = template
+        _activeBoxIndex.value = 0
+        _analysisError.value = null
     }
 
     fun resumeScanDraft(draft: FormDraftEntity) {
@@ -179,6 +224,16 @@ class AglaKadamAppViewModel(application: Application) : AndroidViewModel(applica
             )
         }
 
+        val restoredAnalysis = answersMap["analysis_json"]?.let { raw ->
+            runCatching { json.decodeFromString<FormAnalysisResponse>(raw) }.getOrNull()
+        }
+        val restoredById = answersMap["field_answers_by_id_json"]?.let { raw ->
+            runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull()
+        }.orEmpty()
+
+        _guidedAnswers.value = restoredById
+        _activeBoxIndex.value = draft.currentBoxIndex.coerceAtLeast(0)
+
         _scanState.value = ScanSessionState(
             sessionId = draft.draftId,
             serviceCode = draft.serviceCode,
@@ -187,6 +242,10 @@ class AglaKadamAppViewModel(application: Application) : AndroidViewModel(applica
             activePageIndex = 0,
             formNameConfirmed = true
         )
+        val lang = prefs.value?.language ?: AppLanguage.ENGLISH
+        val dest = AglaKadamRoutes.parseDestination(draft.serviceCode)
+        _activeAnalysis.value = restoredAnalysis
+            ?: OfflineFormTemplates.templateForService(dest, lang, draft.formName)
     }
 
     fun addCapturedBitmaps(bitmaps: List<Bitmap>, strings: AppStrings) {
@@ -249,11 +308,136 @@ class AglaKadamAppViewModel(application: Application) : AndroidViewModel(applica
         _scanState.update { it.copy(formDisplayName = name) }
     }
 
-    fun confirmAndSaveScanSession(savedMessage: String) {
+    fun analyzeAndStartGuidedFill(
+        onReadyForGuidedFill: (ServiceDestination) -> Unit
+    ) {
         val current = _scanState.value
         if (!current.canProceedToReading) return
 
-        val refs = current.pages.map { page ->
+        val dest = AglaKadamRoutes.parseDestination(current.serviceCode)
+        val lang = prefs.value?.language ?: AppLanguage.ENGLISH
+        val aiAllowed = prefs.value?.aiConsentGranted == true
+
+        _analysisError.value = null
+
+        if (!aiAllowed) {
+            _activeAnalysis.value = OfflineFormTemplates.templateForService(dest, lang, current.formDisplayName)
+            _activeBoxIndex.value = 0
+            persistCurrentDraft(current, 0)
+            onReadyForGuidedFill(dest)
+            return
+        }
+
+        val maskedFiles = current.pages.map { File(it.uploadMaskedImagePath) }.filter { it.exists() }
+        if (maskedFiles.isEmpty()) {
+            val err = AppErrorCatalog.build(AppErrorKind.BAD_PHOTO, lang)
+            _analysisError.value = err
+            speak(err.spokenNextStep, lang)
+            return
+        }
+
+        _isAnalyzingForm.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = container.backendClient.analyzeMaskedPagesSync(
+                languageCode = lang.code,
+                serviceHint = current.formDisplayName.ifBlank { current.serviceCode },
+                maskedImageFiles = maskedFiles,
+                isDummyForm = false
+            )
+            launch(Dispatchers.Main) {
+                _isAnalyzingForm.value = false
+                result.onSuccess { apiResult ->
+                    val validated = apiResult.analysis
+                    if (validated.needsRescan || validated.validatedFields().isEmpty()) {
+                        val err = AppErrorCatalog.build(AppErrorKind.BAD_PHOTO, lang)
+                        _analysisError.value = err
+                        speak(err.spokenNextStep, lang)
+                    } else {
+                        _activeAnalysis.value = validated
+                        _activeBoxIndex.value = 0
+                        persistCurrentDraft(current, 0)
+                        onReadyForGuidedFill(dest)
+                    }
+                }.onFailure { ex ->
+                    val kind = if (ex is IOException) AppErrorKind.NO_INTERNET else AppErrorKind.MODEL_FAILURE
+                    val err = AppErrorCatalog.build(kind, lang, ex.message.orEmpty())
+                    _analysisError.value = err
+                    speak(err.spokenNextStep, lang)
+                }
+            }
+        }
+    }
+
+    fun fallbackToOfflineTemplateAndStart(onReadyForGuidedFill: (ServiceDestination) -> Unit) {
+        val current = _scanState.value
+        val dest = AglaKadamRoutes.parseDestination(current.serviceCode)
+        val lang = prefs.value?.language ?: AppLanguage.ENGLISH
+        _analysisError.value = null
+        _activeAnalysis.value = OfflineFormTemplates.templateForService(dest, lang, current.formDisplayName)
+        _activeBoxIndex.value = 0
+        persistCurrentDraft(current, 0)
+        onReadyForGuidedFill(dest)
+    }
+
+    fun saveBoxAnswer(field: DetectedFormField, answer: String) {
+        if (SensitiveFieldPolicy.isForbiddenCredentialRequest(field.fieldName)) return
+        val updated = _guidedAnswers.value + (field.fieldId to answer)
+        _guidedAnswers.value = updated
+
+        val currentScan = _scanState.value
+        val analysis = _activeAnalysis.value
+        val safeAnswersById = linkedMapOf<String, String>()
+        val safeAnswersByLabel = linkedMapOf<String, String>()
+        val fieldById = analysis?.fields?.associateBy { it.fieldId }.orEmpty()
+
+        for ((fid, valStr) in updated) {
+            val fLabel = fieldById[fid]?.fieldName ?: fid
+            when (SensitiveFieldPolicy.classifyFieldLabel(fLabel)) {
+                SensitiveFieldPolicy.Classification.FORBIDDEN_CREDENTIAL -> Unit
+                SensitiveFieldPolicy.Classification.VOLATILE_RAM_ONLY -> {
+                    container.sensitiveVault.putVolatileValue(fLabel, valStr)
+                }
+                SensitiveFieldPolicy.Classification.PERSISTABLE_NON_SECRET -> {
+                    val clean = SensitiveFieldPolicy.redactSensitiveTokens(valStr)
+                    safeAnswersById[fid] = clean
+                    safeAnswersByLabel[fLabel] = clean
+                }
+            }
+        }
+
+        persistCurrentDraft(
+            scan = currentScan,
+            boxIndex = _activeBoxIndex.value,
+            safeAnswersById = safeAnswersById,
+            labeledAnswers = safeAnswersByLabel
+        )
+    }
+
+    fun putVolatileBankTransferValue(label: String, value: String) {
+        if (SensitiveFieldPolicy.isForbiddenCredentialRequest(label)) return
+        container.sensitiveVault.putVolatileValue(label, value)
+    }
+
+    fun nextBox() {
+        val total = _activeAnalysis.value?.fields?.size ?: 0
+        if (_activeBoxIndex.value < total - 1) {
+            _activeBoxIndex.value += 1
+        }
+    }
+
+    fun previousBox() {
+        if (_activeBoxIndex.value > 0) {
+            _activeBoxIndex.value -= 1
+        }
+    }
+
+    private fun persistCurrentDraft(
+        scan: ScanSessionState,
+        boxIndex: Int,
+        safeAnswersById: Map<String, String> = emptyMap(),
+        labeledAnswers: Map<String, String> = emptyMap()
+    ) {
+        val refs = scan.pages.map { page ->
             SavedScanPageRef(
                 pageId = page.pageId,
                 pageNumber = page.pageNumber,
@@ -262,20 +446,26 @@ class AglaKadamAppViewModel(application: Application) : AndroidViewModel(applica
                 maskedSensitiveRegionsCount = page.inspection.maskedSensitiveRegionsCount
             )
         }
+        val payload = linkedMapOf<String, String>()
+        payload["scan_pages_json"] = json.encodeToString(refs)
+        if (safeAnswersById.isNotEmpty()) {
+            payload["field_answers_by_id_json"] = json.encodeToString(safeAnswersById)
+        }
+        _activeAnalysis.value?.let { analysis ->
+            payload["analysis_json"] = json.encodeToString(analysis)
+        }
+        payload.putAll(labeledAnswers)
 
         viewModelScope.launch(Dispatchers.IO) {
             container.draftRepository.saveDraftFiltered(
-                draftId = current.sessionId,
-                serviceCode = current.serviceCode,
-                formName = current.formDisplayName.ifBlank { "Paper Form" },
-                currentBoxIndex = 0,
-                totalBoxes = current.pages.size,
-                answersByLabel = mapOf(
-                    "scan_pages_json" to json.encodeToString(refs)
-                )
+                draftId = scan.sessionId,
+                serviceCode = scan.serviceCode,
+                formName = scan.formDisplayName.ifBlank { "Paper Form" },
+                currentBoxIndex = boxIndex,
+                totalBoxes = (_activeAnalysis.value?.fields?.size ?: scan.pages.size).coerceAtLeast(1),
+                answersByLabel = payload
             )
             _scanState.update { it.copy(formNameConfirmed = true) }
-            _statusBannerMessage.value = savedMessage
         }
     }
 
@@ -353,10 +543,13 @@ class AglaKadamAppViewModel(application: Application) : AndroidViewModel(applica
     fun deleteAllUserData(confirmationMessage: String, onFinished: () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             container.scanStorage.clearAllScans()
+            ComplaintPdfGenerator.clearAllPdfs(getApplication())
             container.draftRepository.deleteAllDraftsAndSecrets()
             container.localProfileRepository.clearProfile()
             container.preferencesRepository.clearAll()
             container.keyProvider.clearKeys()
+            _guidedAnswers.value = emptyMap()
+            _activeAnalysis.value = null
             _scanState.value = ScanSessionState(
                 sessionId = UUID.randomUUID().toString(),
                 serviceCode = "BANK_CAMERA",

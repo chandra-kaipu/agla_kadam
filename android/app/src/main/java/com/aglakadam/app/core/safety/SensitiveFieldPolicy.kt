@@ -15,10 +15,14 @@ object SensitiveFieldPolicy {
     }
 
     private val forbiddenKeywords = listOf(
-        "otp", "one time password", "cvv", "cvc", "pin", "mpin", "tpin", "atm pin",
-        "upi pin", "password", "passcode", "secret question", "security code",
+        "otp", "one time password", "cvv", "cvc", "mpin", "tpin", "atm pin",
+        "upi pin", "card pin", "debit pin", "credit pin", "secret pin",
+        "password", "passcode", "secret question", "security code",
         "netbanking password", "internet banking password"
     )
+
+    private val postalPinCodeRegex = Regex("""\b(postal\s+)?pin\s*code\b""", RegexOption.IGNORE_CASE)
+    private val standalonePinRegex = Regex("""\bpin\b""", RegexOption.IGNORE_CASE)
 
     private val volatileIdKeywords = listOf(
         "aadhaar", "aadhar", "uidai", "uid number", "pan card", "pan no", "pan number",
@@ -41,6 +45,10 @@ object SensitiveFieldPolicy {
     fun classifyFieldLabel(label: String): Classification {
         val normalized = label.lowercase().trim()
         if (forbiddenKeywords.any { keyword -> containsWholePhrase(normalized, keyword) }) {
+            return Classification.FORBIDDEN_CREDENTIAL
+        }
+        val withoutPostalPin = postalPinCodeRegex.replace(normalized, "")
+        if (standalonePinRegex.containsMatchIn(withoutPostalPin)) {
             return Classification.FORBIDDEN_CREDENTIAL
         }
         if (volatileIdKeywords.any { keyword -> containsWholePhrase(normalized, keyword) }) {

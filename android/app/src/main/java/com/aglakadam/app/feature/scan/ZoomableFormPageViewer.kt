@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,11 +31,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import com.aglakadam.app.core.i18n.AppStrings
 import com.aglakadam.app.core.ui.components.ThinOutlinedButton
+import com.aglakadam.app.core.ui.components.smartZoomPan
 import com.aglakadam.app.core.ui.theme.LocalAglaKadamPalette
 
 @Composable
@@ -66,11 +65,13 @@ fun ZoomableFormPageViewer(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(palette.subtleBorder.copy(alpha = 0.25f))
-                    .pointerInput(bitmap) {
-                        detectTransformGestures { _, pan, zoom, _ ->
+                    .smartZoomPan(
+                        key = bitmap,
+                        currentScale = { scale },
+                        onTransform = { zoom, pan ->
                             val nextScale = (scale * zoom).coerceIn(1f, 4f)
                             scale = nextScale
-                            offset = if (nextScale == 1f) {
+                            offset = if (nextScale <= 1.02f) {
                                 Offset.Zero
                             } else {
                                 Offset(
@@ -79,7 +80,7 @@ fun ZoomableFormPageViewer(
                                 )
                             }
                         }
-                    },
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 if (bitmap != null) {

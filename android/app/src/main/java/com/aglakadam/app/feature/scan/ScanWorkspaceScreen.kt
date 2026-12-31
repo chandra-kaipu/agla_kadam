@@ -52,12 +52,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aglakadam.app.core.i18n.AppStrings
+import com.aglakadam.app.core.model.AppErrorRecovery
 import com.aglakadam.app.core.scanning.DeviceScannerCapability
 import com.aglakadam.app.core.scanning.PrivacyScanVerdict
 import com.aglakadam.app.core.scanning.SampleBlankFormGenerator
 import com.aglakadam.app.core.scanning.ScanSessionState
 import com.aglakadam.app.core.scanning.ScanStorage
 import com.aglakadam.app.core.scanning.ScannedFormPage
+import com.aglakadam.app.core.ui.components.ErrorRecoveryCard
 import com.aglakadam.app.core.ui.components.ThinOutlinedButton
 import com.aglakadam.app.core.ui.theme.LocalAglaKadamPalette
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
@@ -74,11 +76,14 @@ fun ScanWorkspaceScreen(
     scanState: ScanSessionState,
     strings: AppStrings,
     scanStorage: ScanStorage,
+    isAnalyzing: Boolean,
+    analysisError: AppErrorRecovery?,
     onAddCapturedBitmaps: (List<Bitmap>) -> Unit,
     onSelectPageIndex: (Int) -> Unit,
     onRemovePage: (ScannedFormPage) -> Unit,
     onFormNameChange: (String) -> Unit,
     onConfirmAndSaveScan: () -> Unit,
+    onFallbackOfflineTemplate: () -> Unit,
     onSpeakMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -334,13 +339,33 @@ fun ScanWorkspaceScreen(
             )
 
             if (scanState.canProceedToReading) {
-                ThinOutlinedButton(
-                    label = strings.confirmAndSaveScanButton,
-                    icon = Icons.Outlined.CheckCircle,
-                    onClick = onConfirmAndSaveScan,
-                    modifier = Modifier.fillMaxWidth(),
-                    accentBorder = true,
-                    accentText = true
+                if (isAnalyzing) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(color = palette.accent)
+                    }
+                } else {
+                    ThinOutlinedButton(
+                        label = strings.confirmAndSaveScanButton,
+                        icon = Icons.Outlined.CheckCircle,
+                        onClick = onConfirmAndSaveScan,
+                        modifier = Modifier.fillMaxWidth(),
+                        accentBorder = true,
+                        accentText = true
+                    )
+                }
+            }
+
+            analysisError?.let { err ->
+                ErrorRecoveryCard(
+                    error = err,
+                    repeatLabel = strings.repeat,
+                    primaryActionLabel = "Continue with Built-In Offline Guide",
+                    onPrimaryAction = onFallbackOfflineTemplate,
+                    onSpeakNextStep = onSpeakMessage
                 )
             }
         }

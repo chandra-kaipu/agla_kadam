@@ -78,15 +78,15 @@ fun SettingsScreen(
             fontSize = 24.sp,
             fontWeight = FontWeight.SemiBold
         )
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             ThinOutlinedButton(
                 label = strings.themeSystem,
                 icon = Icons.Outlined.BrightnessAuto,
                 onClick = { onThemeSelect(ThemeMode.SYSTEM) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
                 accentBorder = prefs.themeMode == ThemeMode.SYSTEM,
                 accentText = prefs.themeMode == ThemeMode.SYSTEM
             )
@@ -94,7 +94,7 @@ fun SettingsScreen(
                 label = strings.themeLight,
                 icon = Icons.Outlined.LightMode,
                 onClick = { onThemeSelect(ThemeMode.LIGHT) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
                 accentBorder = prefs.themeMode == ThemeMode.LIGHT,
                 accentText = prefs.themeMode == ThemeMode.LIGHT
             )
@@ -102,7 +102,7 @@ fun SettingsScreen(
                 label = strings.themeNight,
                 icon = Icons.Outlined.DarkMode,
                 onClick = { onThemeSelect(ThemeMode.NIGHT) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
                 accentBorder = prefs.themeMode == ThemeMode.NIGHT,
                 accentText = prefs.themeMode == ThemeMode.NIGHT
             )
