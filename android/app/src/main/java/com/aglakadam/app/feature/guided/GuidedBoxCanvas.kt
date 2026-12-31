@@ -46,12 +46,13 @@ import com.aglakadam.app.core.model.NormalizedBox
 import com.aglakadam.app.core.ui.components.ThinOutlinedButton
 import com.aglakadam.app.core.ui.components.smartZoomPan
 import com.aglakadam.app.core.ui.theme.LocalAglaKadamPalette
+import com.aglakadam.app.feature.scan.ZoomableFormPageViewer
 import kotlin.math.min
 
 @Composable
 fun GuidedBoxCanvas(
     bitmap: Bitmap?,
-    activeBox: NormalizedBox,
+    activeBox: NormalizedBox?,
     boxNumber: Int,
     strings: AppStrings,
     modifier: Modifier = Modifier
@@ -65,17 +66,31 @@ fun GuidedBoxCanvas(
             modifier = modifier.fillMaxWidth(),
             color = Color.Transparent,
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.75.dp, palette.accent)
+            border = BorderStroke(1.75.dp, if (activeBox != null) palette.accent else palette.subtleBorder)
         ) {
             Text(
-                text = "Box #$boxNumber",
+                text = if (activeBox != null) {
+                    "Box #$boxNumber"
+                } else {
+                    strings.generalGuidanceBadgeTitle
+                },
                 color = palette.readableAccentText,
-                fontSize = 24.sp,
+                fontSize = 20.sp,
+                lineHeight = 26.sp,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(18.dp)
             )
         }
+        return
+    }
+
+    if (activeBox == null) {
+        ZoomableFormPageViewer(
+            bitmap = bitmap,
+            strings = strings,
+            modifier = modifier
+        )
         return
     }
 

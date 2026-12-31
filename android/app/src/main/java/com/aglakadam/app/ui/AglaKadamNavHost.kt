@@ -49,6 +49,7 @@ import com.aglakadam.app.feature.car.CarScreen
 import com.aglakadam.app.feature.car.DlRenewalExpiryScreen
 import com.aglakadam.app.feature.car.LearnerLicenseMockTestScreen
 import com.aglakadam.app.feature.checklist.ServiceChecklistScreen
+import com.aglakadam.app.feature.guided.BlanksToFillDialog
 import com.aglakadam.app.feature.guided.GuidedFormFillScreen
 import com.aglakadam.app.feature.guided.ReviewAndCounterScreen
 import com.aglakadam.app.feature.help.HelpScreen
@@ -86,6 +87,9 @@ fun AglaKadamNavHost(
     val activeBoxIndex by viewModel.activeBoxIndex.collectAsStateWithLifecycle()
     val guidedAnswers by viewModel.guidedAnswers.collectAsStateWithLifecycle()
     val isAnalyzingForm by viewModel.isAnalyzingForm.collectAsStateWithLifecycle()
+    val scanFlowState by viewModel.scanFlowState.collectAsStateWithLifecycle()
+    val readyToNavigateDestination by viewModel.readyToNavigateDestination.collectAsStateWithLifecycle()
+    val showBlanksDialog by viewModel.showBlanksDialog.collectAsStateWithLifecycle()
     val analysisError by viewModel.analysisError.collectAsStateWithLifecycle()
     val voiceMuted by viewModel.voiceMuted.collectAsStateWithLifecycle()
     val counterBrightMode by viewModel.counterBrightMode.collectAsStateWithLifecycle()
@@ -314,28 +318,52 @@ fun AglaKadamNavHost(
                         route = AglaKadamRoutes.SCAN_PATTERN,
                         arguments = listOf(navArgument("serviceCode") { type = NavType.StringType })
                     ) {
+                        LaunchedEffect(readyToNavigateDestination) {
+                            val dest = readyToNavigateDestination
+                            if (dest != null) {
+                                viewModel.consumeReadyNavigation()
+                                navController.navigate(AglaKadamRoutes.guidedFill(dest))
+                            }
+                        }
                         ScrollCenteredCanvas(minViewportHeight) {
                             ScanWorkspaceScreen(
                                 scanState = scanState,
+                                scanFlowState = scanFlowState,
                                 strings = strings,
                                 scanStorage = viewModel.scanStorage,
                                 isAnalyzing = isAnalyzingForm,
                                 analysisError = analysisError,
+                                aiConsentGranted = prefs.aiConsentGranted,
+                                readyBlanksCount = activeAnalysis?.validatedFields()?.size ?: 0,
+                                onProcessCapturedUris = { uris ->
+                                    viewModel.processCapturedUris(uris, strings)
+                                },
                                 onAddCapturedBitmaps = { bitmaps ->
                                     viewModel.addCapturedBitmaps(bitmaps, strings)
                                 },
+                                onAddPracticeBlankBitmap = { bitmap ->
+                                    viewModel.addPracticeBlankBitmap(bitmap, strings)
+                                },
                                 onSelectPageIndex = { idx -> viewModel.selectScanPage(idx) },
+                                onConfirmPageBlank = { pageId ->
+                                    viewModel.confirmPageIsBlank(pageId, strings)
+                                },
                                 onRemovePage = { page -> viewModel.removeScanPage(page) },
                                 onFormNameChange = { name -> viewModel.updateScanFormName(name) },
                                 onConfirmAndSaveScan = {
-                                    viewModel.analyzeAndStartGuidedFill { dest ->
-                                        navController.navigate(AglaKadamRoutes.guidedFill(dest))
-                                    }
+                                    viewModel.analyzeAndStartGuidedFill(strings = strings)
+                                },
+                                onOpenBlanksDialog = {
+                                    viewModel.openBlanksDialog()
+                                },
+                                onCancelCountdown = {
+                                    viewModel.cancelCountdown(strings)
+                                },
+                                onCancelReading = {
+                                    viewModel.cancelReading(strings)
                                 },
                                 onFallbackOfflineTemplate = {
-                                    viewModel.fallbackToOfflineTemplateAndStart { dest ->
-                                        navController.navigate(AglaKadamRoutes.guidedFill(dest))
-                                    }
+                                    viewModel.fallbackToOfflineTemplateAndStart()
                                 },
                                 onSpeakMessage = { text -> viewModel.speak(text, prefs.language) }
                             )
@@ -365,7 +393,16 @@ fun AglaKadamNavHost(
                                     },
                                     onNextBox = { viewModel.nextBox() },
                                     onPrevBox = { viewModel.previousBox() },
-                                    onRescanRequested = { navController.popBackStack() },
+                                    onOpenAllBlanks = { viewModel.openBlanksDialog() },
+                                    onRescanRequested = {
+                                        if (navController.previousBackStackEntry?.destination?.route == AglaKadamRoutes.SCAN_PATTERN) {
+                                            navController.popBackStack()
+                                        } else {
+                                            navController.navigate(AglaKadamRoutes.scan(dest)) {
+                                                popUpTo(AglaKadamRoutes.GUIDED_FILL_PATTERN) { inclusive = true }
+                                            }
+                                        }
+                                    },
                                     onFinishToReview = {
                                         navController.navigate(AglaKadamRoutes.reviewCounter(dest))
                                     }
@@ -389,8 +426,13 @@ fun AglaKadamNavHost(
                                     language = prefs.language,
                                     selectedState = prefs.selectedState,
                                     strings = strings,
+                                    onEditBox = { boxIndex ->
+                                        viewModel.jumpToBoxFromReview(boxIndex)
+                                        navController.popBackStack()
+                                    },
                                     onSpeakSummary = { text -> viewModel.speak(text, prefs.language) },
                                     onFinishHome = {
+                                        viewModel.finishFormAndClearVolatileMemory()
                                         navController.navigate(AglaKadamRoutes.HOME) {
                                             popUpTo(AglaKadamRoutes.HOME) { inclusive = true }
                                         }
@@ -513,6 +555,41 @@ fun AglaKadamNavHost(
                     }
                 }
             }
+        }
+
+        val dialogAnalysis = activeAnalysis
+        val isOnScanScreen = currentRoute == AglaKadamRoutes.SCAN_PATTERN
+        if (showBlanksDialog && dialogAnalysis != null && dialogAnalysis.validatedFields().isNotEmpty()) {
+            BlanksToFillDialog(
+                analysis = dialogAnalysis,
+                fallbackFormName = scanState.formDisplayName,
+                answersByFieldId = guidedAnswers,
+                strings = strings,
+                onReadAllAloud = { spokenText, onFinished ->
+                    viewModel.speakReadAllAloud(spokenText, prefs.language, onFinished)
+                },
+                onStopVoice = { viewModel.stopVoice() },
+                onStartFilling = {
+                    viewModel.startFillingFromDialog(isCurrentlyOnScanScreen = isOnScanScreen)
+                },
+                onSelectBlank = { boxIndex ->
+                    viewModel.openBlankBoxFromDialog(boxIndex, isCurrentlyOnScanScreen = isOnScanScreen)
+                },
+                onScanAgain = {
+                    val dest = AglaKadamRoutes.parseDestination(scanState.serviceCode)
+                    viewModel.restartScanFromBlanksDialog()
+                    if (!isOnScanScreen) {
+                        if (navController.previousBackStackEntry?.destination?.route == AglaKadamRoutes.SCAN_PATTERN) {
+                            navController.popBackStack()
+                        } else {
+                            navController.navigate(AglaKadamRoutes.scan(dest)) {
+                                popUpTo(AglaKadamRoutes.GUIDED_FILL_PATTERN) { inclusive = true }
+                            }
+                        }
+                    }
+                },
+                onDismiss = { viewModel.closeBlanksDialog() }
+            )
         }
 
         bannerMessage?.let { msg ->

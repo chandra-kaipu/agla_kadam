@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.gradle.api.GradleException
 
 plugins {
     alias(libs.plugins.android.application)
@@ -15,6 +16,25 @@ val keystoreProps = Properties().apply {
     }
 }
 
+val localPropsFile = rootProject.file("local.properties")
+val localProps = Properties().apply {
+    if (localPropsFile.exists()) {
+        localPropsFile.inputStream().use { load(it) }
+    }
+}
+
+val placeholderBackendUrl = "https://api.aglakadam.example.org/"
+val debugBackendUrl = (
+    localProps.getProperty("aglakadam.debugBackendUrl")
+        ?: providers.gradleProperty("aglakadam.debugBackendUrl").orNull
+        ?: "http://127.0.0.1:8000/"
+    ).trim().trimEnd('/') + "/"
+val releaseBackendUrl = (
+    providers.gradleProperty("aglakadam.releaseBackendUrl").orNull
+        ?: localProps.getProperty("aglakadam.releaseBackendUrl")
+        ?: placeholderBackendUrl
+    ).trim().trimEnd('/') + "/"
+
 android {
     namespace = "com.aglakadam.app"
     compileSdk = 35
@@ -30,7 +50,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Zero API keys inside the APK; all AI requests go through our HTTPS FastAPI proxy.
-        buildConfigField("String", "BACKEND_BASE_URL", "\"https://api.aglakadam.example.org/\"")
+        buildConfigField("String", "BACKEND_BASE_URL", "\"$placeholderBackendUrl\"")
     }
 
     signingConfigs {
@@ -46,8 +66,8 @@ android {
 
     buildTypes {
         debug {
-            // For local phone testing over USB: adb reverse tcp:8000 tcp:8000
-            buildConfigField("String", "BACKEND_BASE_URL", "\"http://127.0.0.1:8000/\"")
+            // Configure via local.properties: aglakadam.debugBackendUrl=http://127.0.0.1:8000/ (with adb reverse tcp:8000 tcp:8000)
+            buildConfigField("String", "BACKEND_BASE_URL", "\"$debugBackendUrl\"")
         }
         release {
             isMinifyEnabled = true
@@ -57,7 +77,28 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            buildConfigField("String", "BACKEND_BASE_URL", "\"https://api.aglakadam.example.org/\"")
+            buildConfigField("String", "BACKEND_BASE_URL", "\"$releaseBackendUrl\"")
+        }
+    }
+
+    afterEvaluate {
+        tasks.matching {
+            it.name in setOf(
+                "generateReleaseBuildConfig",
+                "bundleRelease",
+                "assembleRelease",
+                "packageReleaseBundle"
+            )
+        }.configureEach {
+            doFirst {
+                if (releaseBackendUrl.equals(placeholderBackendUrl, ignoreCase = true) ||
+                    !releaseBackendUrl.startsWith("https://")
+                ) {
+                    throw GradleException(
+                        "Release build blocked: set -Paglakadam.releaseBackendUrl=https://your-real-backend.example/ (cannot use placeholder $placeholderBackendUrl)."
+                    )
+                }
+            }
         }
     }
 

@@ -1,9 +1,18 @@
 package com.aglakadam.app.core.network
 
-import android.util.Base64
 import com.aglakadam.app.BuildConfig
+import com.aglakadam.app.core.model.AppErrorKind
 import com.aglakadam.app.core.model.FormAnalysisResponse
+import com.aglakadam.app.core.model.FormAnalysisSource
+import com.aglakadam.app.core.scanning.ScanFlowLog
 import java.io.File
+import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -66,15 +75,47 @@ data class ComplaintOrganizeResult(
     @SerialName("draft_text") val draftText: String
 )
 
+class BackendHttpException(val statusCode: Int) : IOException("Backend HTTP $statusCode")
+
+object BackendErrorMapper {
+    fun mapErrorKind(throwable: Throwable, networkAvailable: Boolean = true): AppErrorKind {
+        if (!networkAvailable) return AppErrorKind.NO_INTERNET
+        if (throwable is BackendHttpException) {
+            return when (throwable.statusCode) {
+                403 -> AppErrorKind.BACKEND_NOT_CONFIGURED
+                429, 503 -> AppErrorKind.BACKEND_BUSY
+                else -> AppErrorKind.MODEL_FAILURE
+            }
+        }
+        if (throwable is UnknownHostException || throwable is NoRouteToHostException) {
+            return AppErrorKind.NO_INTERNET
+        }
+        if (throwable is ConnectException || throwable is SocketTimeoutException || throwable is IOException) {
+            return AppErrorKind.SERVER_UNREACHABLE
+        }
+        return AppErrorKind.MODEL_FAILURE
+    }
+}
+
 class BackendClient(
     private val baseUrl: String = BuildConfig.BACKEND_BASE_URL
 ) {
-    private val json = Json { ignoreUnknownKeys = true }
+    companion object {
+        // Backend calls Gemini (<= 25s) then OpenRouter backup (<= 25s); readTimeout must exceed 50s.
+        const val PROVIDER_CALL_TIMEOUT_SECONDS = 25L
+        const val CLIENT_READ_TIMEOUT_SECONDS = 65L
+    }
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(CLIENT_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .apply {
             if (BuildConfig.DEBUG) {
                 addInterceptor(HttpLoggingInterceptor().apply {
@@ -86,13 +127,20 @@ class BackendClient(
 
     fun fetchConfigSync(): Result<ClientModelConfigResponse> = runCatching {
         val url = baseUrl.trimEnd('/') + "/v1/config"
+        ScanFlowLog.d("request method=GET url=$url")
         val request = Request.Builder().url(url).get().build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                error("Backend returned HTTP ${response.code}")
+        try {
+            client.newCall(request).execute().use { response ->
+                ScanFlowLog.d("response method=GET url=$url status=${response.code}")
+                if (!response.isSuccessful) {
+                    throw BackendHttpException(response.code)
+                }
+                val body = response.body?.string().orEmpty()
+                json.decodeFromString(ClientModelConfigResponse.serializer(), body)
             }
-            val body = response.body?.string().orEmpty()
-            json.decodeFromString(ClientModelConfigResponse.serializer(), body)
+        } catch (ex: Exception) {
+            ScanFlowLog.w("requestError method=GET url=$url error=${ex::class.simpleName}")
+            throw ex
         }
     }
 
@@ -103,12 +151,13 @@ class BackendClient(
         languageCode: String,
         serviceHint: String,
         maskedImageFiles: List<File>,
-        isDummyForm: Boolean = false
+        isDummyForm: Boolean = false,
+        onCallCreated: ((okhttp3.Call) -> Unit)? = null
     ): Result<AnalyzeFormResult> = runCatching {
         require(maskedImageFiles.isNotEmpty()) { "At least one masked page is required" }
         val encodedPages = maskedImageFiles.map { file ->
             val bytes = file.readBytes()
-            Base64.encodeToString(bytes, Base64.NO_WRAP)
+            Base64.getEncoder().encodeToString(bytes)
         }
         val payload = AnalyzeFormRequestBody(
             languageCode = languageCode,
@@ -117,16 +166,41 @@ class BackendClient(
             pagesBase64 = encodedPages
         )
         val url = baseUrl.trimEnd('/') + "/v1/forms/analyze"
+        ScanFlowLog.d(
+            "request method=POST url=$url pages=${encodedPages.size} isDummyForm=$isDummyForm"
+        )
         val request = Request.Builder()
             .url(url)
             .post(json.encodeToString(payload).toRequestBody(jsonMediaType))
             .build()
-        client.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                error("HTTP ${response.code}: $body")
+        try {
+            val call = client.newCall(request)
+            onCallCreated?.invoke(call)
+            call.execute().use { response ->
+                ScanFlowLog.d("response method=POST url=$url status=${response.code}")
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw BackendHttpException(response.code)
+                }
+                val decoded = json.decodeFromString(AnalyzeFormResult.serializer(), body)
+                val result = decoded.copy(
+                    analysis = decoded.analysis.copy(analysisSource = FormAnalysisSource.CLOUD_AI_READ)
+                )
+                ScanFlowLog.d(
+                    String.format(
+                        Locale.US,
+                        "analysisDecoded fieldCount=%d validatedFieldCount=%d needsRescan=%s confidence=%.2f",
+                        result.analysis.fields.size,
+                        result.analysis.validatedFields().size,
+                        result.analysis.needsRescan,
+                        result.analysis.overallConfidence
+                    )
+                )
+                result
             }
-            json.decodeFromString(AnalyzeFormResult.serializer(), body)
+        } catch (ex: Exception) {
+            ScanFlowLog.w("requestError method=POST url=$url error=${ex::class.simpleName}")
+            throw ex
         }
     }
 
@@ -156,7 +230,7 @@ class BackendClient(
         client.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                error("HTTP ${response.code}: $body")
+                throw BackendHttpException(response.code)
             }
             json.decodeFromString(ComplaintOrganizeResult.serializer(), body)
         }

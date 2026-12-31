@@ -46,11 +46,23 @@ class OnDevicePrivacyMaskerTest {
         val (idVerdict, _) = OnDevicePrivacyMasker.evaluateOcrAndPrecheck(aadhaarCard, cleanPrecheck)
         assertEquals(PrivacyScanVerdict.BLOCKED_PERSONAL_ID_CARD, idVerdict)
 
-        val otpScreen = listOf(
-            OcrTextLine("Enter OTP and ATM PIN", OcrBoxSpan(0, 0, 250, 30))
+        val safetyFooterForm = listOf(
+            OcrTextLine("STATE BANK OF INDIA", OcrBoxSpan(0, 0, 300, 30)),
+            OcrTextLine("PIN Code / Pin-Code", OcrBoxSpan(0, 35, 250, 60)),
+            OcrTextLine("Never share your OTP, PIN or password with anyone.", OcrBoxSpan(0, 80, 420, 110)),
+            OcrTextLine("Customer Care Security Code Notice", OcrBoxSpan(0, 120, 400, 150)),
+            OcrTextLine("AADHAAR 2345 6789 0123", OcrBoxSpan(0, 160, 300, 190))
         )
-        val (credVerdict, _) = OnDevicePrivacyMasker.evaluateOcrAndPrecheck(otpScreen, cleanPrecheck)
-        assertEquals(PrivacyScanVerdict.BLOCKED_FORBIDDEN_CREDENTIAL, credVerdict)
+        // Safety-warning footer must never block the whole page; Aadhaar box still gets marked for masking
+        val (footerVerdict, footerMaskBoxes) = OnDevicePrivacyMasker.evaluateOcrAndPrecheck(
+            safetyFooterForm.dropLast(1),
+            cleanPrecheck
+        )
+        assertEquals(PrivacyScanVerdict.APPROVED_BLANK_FORM, footerVerdict)
+        assertEquals(0, footerMaskBoxes.size)
+
+        val sensitiveFooterBoxes = OnDevicePrivacyMasker.findSensitiveBoxes(safetyFooterForm)
+        assertEquals(1, sensitiveFooterBoxes.size)
 
         val blankSlip = listOf(
             OcrTextLine("STATE BANK DEPOSIT SLIP", OcrBoxSpan(0, 0, 300, 30))

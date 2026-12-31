@@ -1,5 +1,8 @@
 package com.aglakadam.app
 
+import com.aglakadam.app.core.model.DetectedFormField
+import com.aglakadam.app.core.model.FormAnalysisResponse
+import com.aglakadam.app.core.model.NormalizedBox
 import com.aglakadam.app.core.safety.SensitiveFieldPolicy
 import com.aglakadam.app.core.safety.SensitiveSessionVault
 import org.junit.Assert.assertEquals
@@ -30,6 +33,50 @@ class SensitiveFieldPolicyTest {
         }
         assertTrue(SensitiveFieldPolicy.canPersistToDisk("6-Digit PIN Code"))
         assertTrue(SensitiveFieldPolicy.canPersistToDisk("Address with PIN code"))
+        assertTrue(SensitiveFieldPolicy.canPersistToDisk("Pin-Code"))
+        assertTrue(SensitiveFieldPolicy.canPersistToDisk("Postal PIN-Code"))
+        assertFalse(
+            SensitiveFieldPolicy.isFieldRequestingForbiddenCredential(
+                "Mobile Number",
+                "Write your mobile number. Never share your OTP, PIN or password with anyone."
+            )
+        )
+        assertTrue(
+            SensitiveFieldPolicy.isFieldRequestingForbiddenCredential(
+                "Verification",
+                "Enter your 4-digit ATM PIN"
+            )
+        )
+    }
+
+    @Test
+    fun formAnalysisFiltersAtmPinWhileKeepingPostalPinCode() {
+        val box = NormalizedBox(ymin = 100, xmin = 100, ymax = 160, xmax = 500)
+        val pinCodeField = DetectedFormField(
+            fieldId = "f1",
+            fieldName = "Pin-Code",
+            page = 1,
+            box = box,
+            instruction = "Write 6-digit postal PIN code.",
+            confidence = 0.94f
+        )
+        val atmPinField = DetectedFormField(
+            fieldId = "f2",
+            fieldName = "ATM PIN",
+            page = 1,
+            box = box,
+            instruction = "Enter your 4-digit ATM PIN",
+            confidence = 0.95f
+        )
+        val resp = FormAnalysisResponse(
+            formName = "KYC Form",
+            category = "BANK",
+            totalPages = 1,
+            overallConfidence = 0.91f,
+            fields = listOf(pinCodeField, atmPinField)
+        )
+        val valid = resp.validatedFields()
+        assertEquals(listOf("f1"), valid.map { it.fieldId })
     }
 
     @Test

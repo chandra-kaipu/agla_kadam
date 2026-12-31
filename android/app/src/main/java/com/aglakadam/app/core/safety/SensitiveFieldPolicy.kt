@@ -21,14 +21,36 @@ object SensitiveFieldPolicy {
         "netbanking password", "internet banking password"
     )
 
-    private val postalPinCodeRegex = Regex("""\b(postal\s+)?pin\s*code\b""", RegexOption.IGNORE_CASE)
+    private val postalPinCodeRegex = Regex("""\b(?:postal[\s-]+)?pin[\s-]*code\b""", RegexOption.IGNORE_CASE)
     private val standalonePinRegex = Regex("""\bpin\b""", RegexOption.IGNORE_CASE)
+    private val safetyDisclaimerRegex = Regex(
+        """\b(?:never|do\s+not|don't|dont|please\s+do\s+not|avoid)\s+(?:share|disclose|tell|reveal|give|write|enter|type|mention|provide)\b[^.!?;]*""",
+        RegexOption.IGNORE_CASE
+    )
 
     private val volatileIdKeywords = listOf(
+        "aadhaar number", "aadhaar card", "aadhar number", "aadhar card",
         "aadhaar", "aadhar", "uidai", "uid number", "pan card", "pan no", "pan number",
         "permanent account number", "account no", "account number", "a/c no", "ac no",
         "acct no", "bank account", "savings account", "current account", "loan account"
     )
+
+    private val localizedVolatilePhrases = listOf(
+        // Hindi Aadhaar / PAN / Account number phrases (avoids false-matching खाताधारक का नाम)
+        "आधार नंबर", "आधार संख्या", "आधार कार्ड",
+        "पैन नंबर", "पैन संख्या", "पैन कार्ड",
+        "खाता नंबर", "खाता संख्या", "बैंक खाता",
+        // Telugu Aadhaar / PAN / Account number phrases (avoids false-matching ఖాతాదారు పేరు)
+        "ఆధార్ నంబర్", "ఆధార్ సంఖ్య", "ఆధార్ కార్డు",
+        "పాన్ నంబర్", "పాన్ సంఖ్య", "పాన్ కార్డు",
+        "ఖాతా నంబర్", "ఖాతా సంఖ్య", "బ్యాంక్ ఖాతా"
+    )
+
+    private val referenceNameAsOnIdRegex = Regex(
+        """\b(?:name\b.*?\b(?:as\s+on|per|according\s+to)|(?:as\s+on|per|according\s+to)\s+(?:passbook\s*/\s*)?(?:aadhaar|aadhar|pan)\b)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val standalonePanWordRegex = Regex("""\bpan\b""", RegexOption.IGNORE_CASE)
 
     // Exact standalone PAN token: 5 letters + 4 digits + 1 letter
     private val panRegex = Regex("""\b[A-Z]{5}\d{4}[A-Z]\b""", RegexOption.IGNORE_CASE)
@@ -42,16 +64,33 @@ object SensitiveFieldPolicy {
     // Indian IFSC code (public branch identifier, allowed in encrypted local drafts)
     private val ifscRegex = Regex("""^[A-Z]{4}0[A-Z0-9]{6}$""")
 
-    fun classifyFieldLabel(label: String): Classification {
+    fun classifyFieldLabel(label: String, inputKind: String = "text"): Classification {
         val normalized = label.lowercase().trim()
-        if (forbiddenKeywords.any { keyword -> containsWholePhrase(normalized, keyword) }) {
+        val withoutDisclaimers = safetyDisclaimerRegex.replace(normalized, " ")
+        val withoutPostalPin = postalPinCodeRegex.replace(withoutDisclaimers, " ")
+
+        if (forbiddenKeywords.any { keyword -> containsWholePhrase(withoutPostalPin, keyword) }) {
             return Classification.FORBIDDEN_CREDENTIAL
         }
-        val withoutPostalPin = postalPinCodeRegex.replace(normalized, "")
         if (standalonePinRegex.containsMatchIn(withoutPostalPin)) {
             return Classification.FORBIDDEN_CREDENTIAL
         }
-        if (volatileIdKeywords.any { keyword -> containsWholePhrase(normalized, keyword) }) {
+        if (inputKind == "account_number") {
+            return Classification.VOLATILE_RAM_ONLY
+        }
+        if (localizedVolatilePhrases.any { phrase -> normalized.contains(phrase) }) {
+            return Classification.VOLATILE_RAM_ONLY
+        }
+        val cleanedNameRef = if (referenceNameAsOnIdRegex.containsMatchIn(normalized) &&
+            !normalized.contains("number") && !normalized.contains("card") && !normalized.contains("no")
+        ) {
+            normalized.replace("aadhaar", " ").replace("aadhar", " ")
+        } else {
+            normalized
+        }
+        if (volatileIdKeywords.any { keyword -> containsWholePhrase(cleanedNameRef, keyword) } ||
+            standalonePanWordRegex.containsMatchIn(cleanedNameRef)
+        ) {
             return Classification.VOLATILE_RAM_ONLY
         }
         return Classification.PERSISTABLE_NON_SECRET
@@ -60,8 +99,20 @@ object SensitiveFieldPolicy {
     fun isForbiddenCredentialRequest(text: String): Boolean =
         classifyFieldLabel(text) == Classification.FORBIDDEN_CREDENTIAL
 
-    fun canPersistToDisk(fieldLabel: String): Boolean =
-        classifyFieldLabel(fieldLabel) == Classification.PERSISTABLE_NON_SECRET
+    /**
+     * Checks whether a form box / instruction actively asks the user for a secret credential.
+     * Safety warnings ("Never share your OTP, PIN or password") and postal "PIN Code" are allowed.
+     */
+    fun isFieldRequestingForbiddenCredential(fieldName: String, instruction: String = ""): Boolean {
+        if (isForbiddenCredentialRequest(fieldName)) return true
+        val cleanedInstruction = safetyDisclaimerRegex.replace(instruction.lowercase(), " ")
+            .let { postalPinCodeRegex.replace(it, " ") }
+        return forbiddenKeywords.any { keyword -> containsWholePhrase(cleanedInstruction, keyword) } ||
+            standalonePinRegex.containsMatchIn(cleanedInstruction)
+    }
+
+    fun canPersistToDisk(fieldLabel: String, inputKind: String = "text"): Boolean =
+        classifyFieldLabel(fieldLabel, inputKind) == Classification.PERSISTABLE_NON_SECRET
 
     fun isValidIfsc(ifsc: String): Boolean =
         ifscRegex.matches(ifsc.trim().uppercase())
@@ -82,10 +133,9 @@ object SensitiveFieldPolicy {
 
     fun containsBlockedPersonalIdDocument(ocrText: String): Boolean {
         val lower = ocrText.lowercase()
-        val hasIdHeader = lower.contains("unique identification authority") ||
-            lower.contains("government of india") && (lower.contains("aadhaar") || lower.contains("mera aadhaar")) ||
-            lower.contains("income tax department") && lower.contains("permanent account number")
-        return hasIdHeader || isForbiddenCredentialRequest(ocrText)
+        return lower.contains("unique identification authority") ||
+            (lower.contains("government of india") && (lower.contains("aadhaar") || lower.contains("mera aadhaar"))) ||
+            (lower.contains("income tax department") && lower.contains("permanent account number"))
     }
 
     private fun containsWholePhrase(haystack: String, phrase: String): Boolean {

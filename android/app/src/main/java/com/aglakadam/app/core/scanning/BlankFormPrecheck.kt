@@ -1,6 +1,7 @@
 package com.aglakadam.app.core.scanning
 
 import android.graphics.Bitmap
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -143,7 +144,7 @@ object BlankFormPrecheck {
             else -> LiveScanGuidance.READY_TO_CAPTURE
         }
 
-        return PrecheckOutcome(
+        val outcome = PrecheckOutcome(
             averageBrightness = avgBright,
             sharpnessScore = sharpness,
             darkInkRatio = darkRatio,
@@ -151,5 +152,18 @@ object BlankFormPrecheck {
             likelyAlreadyFilled = likelyFilled,
             liveGuidance = guidance
         )
+        ScanFlowLog.d(
+            String.format(
+                Locale.US,
+                "precheck avgBright=%.1f sharpness=%.1f darkInkRatio=%.4f blueInkRatio=%.4f likelyFilled=%s guidance=%s",
+                avgBright,
+                sharpness,
+                darkRatio,
+                blueRatio,
+                likelyFilled,
+                guidance
+            )
+        )
+        return outcome
     }
 }

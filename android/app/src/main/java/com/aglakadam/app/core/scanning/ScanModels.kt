@@ -36,8 +36,21 @@ data class ScannedFormPage(
     val pageNumber: Int,
     val previewImagePath: String,
     val uploadMaskedImagePath: String,
-    val inspection: PrivacyInspectionResult
-)
+    val inspection: PrivacyInspectionResult,
+    val userConfirmedBlank: Boolean = false,
+    val isPracticeDummy: Boolean = false
+) {
+    val isHardBlocked: Boolean
+        get() = inspection.verdict == PrivacyScanVerdict.BLOCKED_PERSONAL_ID_CARD
+
+    val needsBlankConfirmation: Boolean
+        get() = inspection.verdict == PrivacyScanVerdict.BLOCKED_FILLED_FORM && !userConfirmedBlank
+
+    val isClearedToProceed: Boolean
+        get() = inspection.verdict == PrivacyScanVerdict.APPROVED_BLANK_FORM ||
+            inspection.verdict == PrivacyScanVerdict.BLOCKED_FORBIDDEN_CREDENTIAL ||
+            (inspection.verdict == PrivacyScanVerdict.BLOCKED_FILLED_FORM && userConfirmedBlank)
+}
 
 data class ScanSessionState(
     val sessionId: String,
@@ -48,8 +61,14 @@ data class ScanSessionState(
     val formNameConfirmed: Boolean = false
 ) {
     val hasBlockedPage: Boolean
-        get() = pages.any { it.inspection.verdict != PrivacyScanVerdict.APPROVED_BLANK_FORM }
+        get() = pages.any { !it.isClearedToProceed }
+
+    val hasHardBlockedPage: Boolean
+        get() = pages.any { it.isHardBlocked }
 
     val canProceedToReading: Boolean
         get() = pages.isNotEmpty() && !hasBlockedPage
+
+    val isPracticeDummySession: Boolean
+        get() = pages.isNotEmpty() && pages.all { it.isPracticeDummy }
 }

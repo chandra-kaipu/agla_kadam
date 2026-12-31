@@ -3,15 +3,20 @@ package com.aglakadam.app.core.voice
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import com.aglakadam.app.core.model.AppErrorCatalog
 import com.aglakadam.app.core.model.AppErrorKind
 import com.aglakadam.app.core.model.AppErrorRecovery
 import com.aglakadam.app.core.model.AppLanguage
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Handles both Text-to-Speech (including slow letter-by-letter spelling)
@@ -21,25 +26,57 @@ class StageOneVoiceSpeaker(private val context: Context) {
 
     private var tts: TextToSpeech? = null
     private var isReady = false
-    private var pendingUtterance: Pair<String, AppLanguage>? = null
+    private var pendingUtterance: Triple<String, AppLanguage, (() -> Unit)?>? = null
     private var speechRecognizer: SpeechRecognizer? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val utteranceSeq = AtomicLong(0L)
+    private val completionCallbacks = ConcurrentHashMap<String, () -> Unit>()
 
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
             isReady = (status == TextToSpeech.SUCCESS)
             if (isReady) {
-                pendingUtterance?.let { (text, language) ->
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+
+                    override fun onDone(utteranceId: String?) {
+                        notifyUtteranceComplete(utteranceId)
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        notifyUtteranceComplete(utteranceId)
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        notifyUtteranceComplete(utteranceId)
+                    }
+
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                        notifyUtteranceComplete(utteranceId)
+                    }
+                })
+                pendingUtterance?.let { (text, language, onDone) ->
                     pendingUtterance = null
-                    speak(text, language)
+                    speak(text, language, onDone)
                 }
             }
         }
     }
 
-    fun speak(text: String, language: AppLanguage) {
-        val engine = tts ?: return
+    private fun notifyUtteranceComplete(utteranceId: String?) {
+        val cb = utteranceId?.let { completionCallbacks.remove(it) } ?: return
+        mainHandler.post { cb() }
+    }
+
+    fun speak(text: String, language: AppLanguage, onDone: (() -> Unit)? = null) {
+        val engine = tts
+        if (engine == null) {
+            onDone?.invoke()
+            return
+        }
         if (!isReady) {
-            pendingUtterance = text to language
+            pendingUtterance = Triple(text, language, onDone)
             return
         }
         val locale = Locale.forLanguageTag(language.bcp47)
@@ -50,7 +87,14 @@ class StageOneVoiceSpeaker(private val context: Context) {
             Locale.forLanguageTag("en-IN")
         }
         engine.setSpeechRate(0.88f)
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "aglakadam_${System.currentTimeMillis()}")
+        val utteranceId = "aglakadam_${utteranceSeq.incrementAndGet()}"
+        if (onDone != null) {
+            completionCallbacks[utteranceId] = onDone
+        }
+        val status = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        if (status != TextToSpeech.SUCCESS) {
+            notifyUtteranceComplete(utteranceId)
+        }
     }
 
     /**
@@ -158,6 +202,8 @@ class StageOneVoiceSpeaker(private val context: Context) {
     }
 
     fun stop() {
+        pendingUtterance = null
+        completionCallbacks.clear()
         tts?.stop()
     }
 

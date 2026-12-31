@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Refresh
@@ -55,6 +56,7 @@ import com.aglakadam.app.core.model.AppErrorCatalog
 import com.aglakadam.app.core.model.AppErrorKind
 import com.aglakadam.app.core.model.AppErrorRecovery
 import com.aglakadam.app.core.model.AppLanguage
+import com.aglakadam.app.core.model.BlanksSummaryBuilder
 import com.aglakadam.app.core.model.DetectedFormField
 import com.aglakadam.app.core.model.FormAnalysisResponse
 import com.aglakadam.app.core.safety.SensitiveFieldPolicy
@@ -82,13 +84,14 @@ fun GuidedFormFillScreen(
     onSaveBoxAnswer: (field: DetectedFormField, answer: String) -> Unit,
     onNextBox: () -> Unit,
     onPrevBox: () -> Unit,
+    onOpenAllBlanks: () -> Unit,
     onRescanRequested: () -> Unit,
     onFinishToReview: () -> Unit
 ) {
     val context = LocalContext.current
     val palette = LocalAglaKadamPalette.current
 
-    val fields = remember(analysis) { analysis.validatedFields().ifEmpty { analysis.fields } }
+    val fields = remember(analysis) { analysis.validatedFields() }
     val safeIndex = activeBoxIndex.coerceIn(0, (fields.size - 1).coerceAtLeast(0))
     val activeField = fields.getOrNull(safeIndex)
 
@@ -104,21 +107,24 @@ fun GuidedFormFillScreen(
     }
 
     var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    val matchingPage = pages.firstOrNull { it.pageNumber == activeField.page } ?: pages.firstOrNull()
-    LaunchedEffect(matchingPage?.previewImagePath) {
-        pageBitmap = if (matchingPage != null) {
+    val matchingPage = pages.firstOrNull { it.pageNumber == activeField.page }
+    val highlightAllowed = analysis.shouldHighlightBoxOnPage(activeField, matchingPage)
+    val isGeneralGuide = analysis.isGeneralGuidanceOnly || !highlightAllowed
+    val displayPageForImage = matchingPage ?: pages.firstOrNull()
+    LaunchedEffect(displayPageForImage?.previewImagePath) {
+        pageBitmap = if (displayPageForImage != null) {
             withContext(Dispatchers.IO) {
-                scanStorage.decodeBoundedBitmapFromFile(File(matchingPage.previewImagePath), maxEdgePx = 1500)
+                scanStorage.decodeBoundedBitmapFromFile(File(displayPageForImage.previewImagePath), maxEdgePx = 1500)
             }
         } else {
             null
         }
     }
 
-    var draftValue by remember(activeField.fieldId) {
+    var draftValue by remember(safeIndex, activeField.fieldId) {
         mutableStateOf(answersByFieldId[activeField.fieldId].orEmpty())
     }
-    var isConfirmedForCopy by remember(activeField.fieldId) {
+    var isConfirmedForCopy by remember(safeIndex, activeField.fieldId) {
         mutableStateOf(!answersByFieldId[activeField.fieldId].isNullOrBlank())
     }
     var isListening by remember { mutableStateOf(false) }
@@ -134,9 +140,14 @@ fun GuidedFormFillScreen(
         }
     }
 
-    LaunchedEffect(activeField.fieldId) {
+    LaunchedEffect(safeIndex, activeField.fieldId, isGeneralGuide) {
+        val spokenPrefix = if (isGeneralGuide) {
+            "${strings.generalChecklistItemTemplate.replace("{num}", (safeIndex + 1).toString()).replace("{total}", fields.size.toString())}."
+        } else {
+            "Box ${safeIndex + 1} of ${fields.size}."
+        }
         voiceSpeaker.speak(
-            "Box ${safeIndex + 1} of ${fields.size}. ${activeField.fieldName}. ${activeField.instruction}",
+            "$spokenPrefix ${activeField.fieldName}. ${activeField.instruction}",
             language
         )
     }
@@ -168,7 +179,11 @@ fun GuidedFormFillScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            text = "${analysis.formName} — Box ${safeIndex + 1} / ${fields.size}",
+            text = if (isGeneralGuide) {
+                "${analysis.formName} — ${strings.generalChecklistItemTemplate.replace("{num}", (safeIndex + 1).toString()).replace("{total}", fields.size.toString())}"
+            } else {
+                "${analysis.formName} — Box ${safeIndex + 1} / ${fields.size}"
+            },
             color = palette.readableAccentText,
             fontSize = 20.sp,
             fontWeight = FontWeight.Bold
@@ -181,15 +196,50 @@ fun GuidedFormFillScreen(
             modifier = Modifier.semantics { heading() }
         )
 
+        if (isGeneralGuide) {
+            Surface(
+                color = Color.Transparent,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.5.dp, palette.accent)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = strings.generalGuidanceBadgeTitle,
+                        color = palette.readableAccentText,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = strings.generalGuidanceNotReadBody,
+                        color = palette.text,
+                        fontSize = 20.sp,
+                        lineHeight = 26.sp
+                    )
+                }
+            }
+        }
+
+        ThinOutlinedButton(
+            label = BlanksSummaryBuilder.formatViewAllLabel(strings, fields.size),
+            icon = Icons.Outlined.EditNote,
+            onClick = onOpenAllBlanks,
+            modifier = Modifier.fillMaxWidth()
+        )
+
         GuidedBoxCanvas(
             bitmap = pageBitmap,
-            activeBox = activeField.box,
+            activeBox = if (highlightAllowed) activeField.box else null,
             boxNumber = safeIndex + 1,
             strings = strings
         )
 
-        // Low-confidence warning (never guess!)
-        if (!activeField.isHighConfidence || analysis.needsRescan) {
+        // Low-confidence warning (only for real AI box readings, never synthetic general guide)
+        if (highlightAllowed && (!activeField.isHighConfidence || analysis.needsRescan)) {
             Surface(
                 color = Color.Transparent,
                 shape = RoundedCornerShape(14.dp),
@@ -280,10 +330,7 @@ fun GuidedFormFillScreen(
                 accentBorder = true,
                 accentText = true
             )
-            return@Column
-        }
-
-        if (isConfirmedForCopy && draftValue.isNotBlank()) {
+        } else if (isConfirmedForCopy && draftValue.isNotBlank()) {
             // GIANT LETTERS MODE: "Copy onto Box X on your paper"
             Surface(
                 color = Color.Transparent,
@@ -297,7 +344,11 @@ fun GuidedFormFillScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Copy this onto Box #${safeIndex + 1} on your paper:",
+                        text = if (isGeneralGuide) {
+                            "Copy onto the matching line (${activeField.fieldName}) on your paper:"
+                        } else {
+                            "Copy this onto Box #${safeIndex + 1} on your paper:"
+                        },
                         color = palette.readableAccentText,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold
@@ -490,7 +541,14 @@ fun GuidedFormFillScreen(
                         }
                         onSaveBoxAnswer(activeField, draftValue)
                         isConfirmedForCopy = true
-                        voiceSpeaker.speak("Confirmed. Copy the large letters onto Box ${safeIndex + 1}.", language)
+                        voiceSpeaker.speak(
+                            if (isGeneralGuide) {
+                                "Confirmed. Copy the large letters onto the matching line on your paper."
+                            } else {
+                                "Confirmed. Copy the large letters onto Box ${safeIndex + 1}."
+                            },
+                            language
+                        )
                     },
                     modifier = Modifier.fillMaxWidth(),
                     accentBorder = true,

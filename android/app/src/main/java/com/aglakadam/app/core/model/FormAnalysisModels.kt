@@ -1,7 +1,16 @@
 package com.aglakadam.app.core.model
 
+import com.aglakadam.app.core.safety.SensitiveFieldPolicy
+import com.aglakadam.app.core.scanning.ScannedFormPage
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+
+@Serializable
+enum class FormAnalysisSource {
+    CLOUD_AI_READ,
+    PRACTICE_SAMPLE_TEMPLATE,
+    GENERAL_OFFLINE_GUIDANCE
+}
 
 /**
  * Normalized bounding box coordinates in [0, 1000] image space.
@@ -48,8 +57,29 @@ data class FormAnalysisResponse(
     val fields: List<DetectedFormField>,
     @SerialName("needs_rescan") val needsRescan: Boolean = false,
     @SerialName("source_url") val sourceUrl: String? = null,
-    @SerialName("last_checked_date") val lastCheckedDate: String? = null
+    @SerialName("last_checked_date") val lastCheckedDate: String? = null,
+    @SerialName("analysis_source") val analysisSource: FormAnalysisSource = FormAnalysisSource.CLOUD_AI_READ
 ) {
+    val isGeneralGuidanceOnly: Boolean
+        get() = analysisSource == FormAnalysisSource.GENERAL_OFFLINE_GUIDANCE
+
+    fun shouldHighlightBoxOnPage(
+        field: DetectedFormField,
+        matchingPage: ScannedFormPage?
+    ): Boolean {
+        if (matchingPage == null || matchingPage.pageNumber != field.page) return false
+        if (!field.box.isValid()) return false
+        return when (analysisSource) {
+            FormAnalysisSource.CLOUD_AI_READ -> true
+            FormAnalysisSource.PRACTICE_SAMPLE_TEMPLATE -> matchingPage.isPracticeDummy
+            FormAnalysisSource.GENERAL_OFFLINE_GUIDANCE -> false
+        }
+    }
+
     fun validatedFields(): List<DetectedFormField> =
-        fields.filter { it.box.isValid() && it.page in 1..totalPages.coerceAtLeast(1) }
+        fields.filter {
+            it.box.isValid() &&
+                it.page in 1..totalPages.coerceAtLeast(1) &&
+                !SensitiveFieldPolicy.isFieldRequestingForbiddenCredential(it.fieldName, it.instruction)
+        }
 }

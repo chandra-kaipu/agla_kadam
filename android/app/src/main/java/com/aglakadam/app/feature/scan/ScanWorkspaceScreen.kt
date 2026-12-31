@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Shield
@@ -53,8 +55,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aglakadam.app.core.i18n.AppStrings
 import com.aglakadam.app.core.model.AppErrorRecovery
+import com.aglakadam.app.core.model.BlanksSummaryBuilder
 import com.aglakadam.app.core.scanning.DeviceScannerCapability
-import com.aglakadam.app.core.scanning.PrivacyScanVerdict
+import com.aglakadam.app.core.scanning.ScanFlowUiState
 import com.aglakadam.app.core.scanning.SampleBlankFormGenerator
 import com.aglakadam.app.core.scanning.ScanSessionState
 import com.aglakadam.app.core.scanning.ScanStorage
@@ -67,35 +70,41 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import java.io.File
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScanWorkspaceScreen(
     scanState: ScanSessionState,
+    scanFlowState: ScanFlowUiState,
     strings: AppStrings,
     scanStorage: ScanStorage,
     isAnalyzing: Boolean,
     analysisError: AppErrorRecovery?,
+    aiConsentGranted: Boolean,
+    readyBlanksCount: Int,
+    onProcessCapturedUris: (List<Uri>) -> Unit,
     onAddCapturedBitmaps: (List<Bitmap>) -> Unit,
+    onAddPracticeBlankBitmap: (Bitmap) -> Unit,
     onSelectPageIndex: (Int) -> Unit,
+    onConfirmPageBlank: (String) -> Unit,
     onRemovePage: (ScannedFormPage) -> Unit,
     onFormNameChange: (String) -> Unit,
     onConfirmAndSaveScan: () -> Unit,
+    onOpenBlanksDialog: () -> Unit,
+    onCancelCountdown: () -> Unit,
+    onCancelReading: () -> Unit,
     onFallbackOfflineTemplate: () -> Unit,
     onSpeakMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
     val palette = LocalAglaKadamPalette.current
-    val coroutineScope = rememberCoroutineScope()
     val capability = remember { DeviceScannerCapability.inspect(context) }
 
     var showScanPanel by remember(scanState.sessionId) { mutableStateOf(scanState.pages.isEmpty()) }
     var useCameraXFallback by remember { mutableStateOf(false) }
     var showMaskedUploadView by remember { mutableStateOf(false) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
-    var isProcessingScan by remember { mutableStateOf(false) }
 
     val activePage = scanState.pages.getOrNull(scanState.activePageIndex)
     var displayedBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -120,20 +129,9 @@ fun ScanWorkspaceScreen(
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
-            val pages = scanResult?.pages.orEmpty()
-            if (pages.isNotEmpty()) {
-                isProcessingScan = true
-                coroutineScope.launch(Dispatchers.IO) {
-                    val bitmaps = pages.mapNotNull { page ->
-                        scanStorage.decodeBoundedBitmapFromUri(page.imageUri, maxEdgePx = 1800)
-                    }
-                    withContext(Dispatchers.Main) {
-                        isProcessingScan = false
-                        if (bitmaps.isNotEmpty()) {
-                            onAddCapturedBitmaps(bitmaps)
-                        }
-                    }
-                }
+            val uris = scanResult?.pages.orEmpty().map { it.imageUri }
+            if (uris.isNotEmpty()) {
+                onProcessCapturedUris(uris)
             }
         }
     }
@@ -209,17 +207,85 @@ fun ScanWorkspaceScreen(
             }
         }
 
-        if (isProcessingScan) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+        val isChecking = scanFlowState.isCheckingPaper
+        val isReading = scanFlowState.isReadingForm || isAnalyzing
+        val countdownSec = scanFlowState.autoReadCountdownSeconds
+
+        // Top-of-screen progress, error, and primary action zone (always visible without scrolling)
+        if (isChecking) {
+            Surface(
+                color = Color.Transparent,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.5.dp, palette.accent)
             ) {
-                CircularProgressIndicator(color = palette.accent)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(color = palette.accent)
+                    Text(
+                        text = strings.checkingPaperMessage,
+                        color = palette.text,
+                        fontSize = 22.sp,
+                        lineHeight = 28.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        } else if (isReading) {
+            Surface(
+                color = Color.Transparent,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.5.dp, palette.accent)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(color = palette.accent)
+                        Text(
+                            text = strings.readingFormMessage,
+                            color = palette.text,
+                            fontSize = 22.sp,
+                            lineHeight = 28.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    ThinOutlinedButton(
+                        label = strings.cancel,
+                        icon = Icons.Outlined.WarningAmber,
+                        onClick = onCancelReading,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
 
-        if (scanState.pages.isEmpty()) {
+        analysisError?.let { err ->
+            ErrorRecoveryCard(
+                error = err,
+                repeatLabel = strings.repeat,
+                primaryActionLabel = if (scanState.isPracticeDummySession) {
+                    strings.continuePracticeGuideButton
+                } else {
+                    strings.continueGeneralGuideButton
+                },
+                onPrimaryAction = onFallbackOfflineTemplate,
+                onSpeakNextStep = onSpeakMessage
+            )
+        }
+
+        if (scanState.pages.isEmpty() && !isChecking) {
             Text(
                 text = strings.scanPanelSubtitle,
                 color = palette.text,
@@ -234,7 +300,131 @@ fun ScanWorkspaceScreen(
                 accentBorder = true,
                 accentText = true
             )
-        } else {
+        } else if (scanState.pages.isNotEmpty()) {
+            // Primary warning / next-step controls pinned ABOVE image viewer so zero scrolling is needed
+            activePage?.let { page ->
+                val isApproved = page.isClearedToProceed
+                val verdictText = when {
+                    page.isHardBlocked -> strings.scanBlockedIdCardMessage
+                    page.needsBlankConfirmation -> strings.scanBlockedFilledMessage
+                    countdownSec != null ->
+                        strings.autoReadCountdownTemplate.replace("{sec}", countdownSec.toString())
+                    page.inspection.maskedSensitiveRegionsCount > 0 ->
+                        "${strings.scanApprovedMessage} (${page.inspection.maskedSensitiveRegionsCount} masked)"
+                    else -> strings.scanApprovedMessage
+                }
+
+                Surface(
+                    color = Color.Transparent,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        1.5.dp,
+                        if (isApproved && countdownSec == null) palette.interactiveBorder else palette.accent
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (isApproved) Icons.Outlined.Shield else Icons.Outlined.WarningAmber,
+                                contentDescription = null,
+                                tint = if (isApproved) palette.text else palette.readableAccentText
+                            )
+                            Text(
+                                text = verdictText,
+                                color = if (isApproved && countdownSec == null) palette.text else palette.readableAccentText,
+                                fontSize = 20.sp,
+                                lineHeight = 26.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        if (!isChecking && !isReading) {
+                            if (page.needsBlankConfirmation) {
+                                ThinOutlinedButton(
+                                    label = strings.scanConfirmBlankYes,
+                                    icon = Icons.Outlined.CheckCircle,
+                                    onClick = { onConfirmPageBlank(page.pageId) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    accentBorder = true,
+                                    accentText = true
+                                )
+                                ThinOutlinedButton(
+                                    label = strings.scanAgainButton,
+                                    icon = Icons.Outlined.DocumentScanner,
+                                    onClick = {
+                                        onRemovePage(page)
+                                        showScanPanel = true
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else if (page.isHardBlocked) {
+                                ThinOutlinedButton(
+                                    label = strings.scanAgainButton,
+                                    icon = Icons.Outlined.DocumentScanner,
+                                    onClick = {
+                                        onRemovePage(page)
+                                        showScanPanel = true
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    accentBorder = true,
+                                    accentText = true
+                                )
+                            } else if (scanState.canProceedToReading) {
+                                if (readyBlanksCount > 0) {
+                                    ThinOutlinedButton(
+                                        label = BlanksSummaryBuilder.formatViewAllLabel(strings, readyBlanksCount),
+                                        icon = Icons.Outlined.EditNote,
+                                        onClick = onOpenBlanksDialog,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        accentBorder = true,
+                                        accentText = true
+                                    )
+                                }
+                                val actionLabel = when {
+                                    aiConsentGranted -> strings.readMyFormButton
+                                    scanState.isPracticeDummySession -> strings.continuePracticeGuideButton
+                                    else -> strings.viewGeneralChecklistAiOffButton
+                                }
+                                ThinOutlinedButton(
+                                    label = actionLabel,
+                                    icon = Icons.Outlined.CheckCircle,
+                                    onClick = onConfirmAndSaveScan,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    accentBorder = readyBlanksCount == 0,
+                                    accentText = readyBlanksCount == 0
+                                )
+                                ThinOutlinedButton(
+                                    label = strings.addAnotherPageButton,
+                                    icon = Icons.Outlined.Add,
+                                    onClick = {
+                                        onCancelCountdown()
+                                        showScanPanel = true
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                if (countdownSec != null) {
+                                    ThinOutlinedButton(
+                                        label = strings.cancel,
+                                        icon = Icons.Outlined.WarningAmber,
+                                        onClick = onCancelCountdown,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Multi-page selector strip
             Row(
                 modifier = Modifier
@@ -246,7 +436,7 @@ fun ScanWorkspaceScreen(
                     val active = idx == scanState.activePageIndex
                     ThinOutlinedButton(
                         label = "Page ${page.pageNumber}",
-                        icon = if (page.inspection.verdict == PrivacyScanVerdict.APPROVED_BLANK_FORM) {
+                        icon = if (page.isClearedToProceed) {
                             Icons.Outlined.CheckCircle
                         } else {
                             Icons.Outlined.WarningAmber
@@ -259,7 +449,10 @@ fun ScanWorkspaceScreen(
                 ThinOutlinedButton(
                     label = strings.addAnotherPageButton,
                     icon = Icons.Outlined.Add,
-                    onClick = { showScanPanel = true }
+                    onClick = {
+                        onCancelCountdown()
+                        showScanPanel = true
+                    }
                 )
             }
 
@@ -269,7 +462,7 @@ fun ScanWorkspaceScreen(
                 strings = strings
             )
 
-            // View Original vs Masked Copy + Remove Page (full-width stacked to avoid mid-word wrap)
+            // View Original vs Masked Copy + Remove Page
             ThinOutlinedButton(
                 label = if (showMaskedUploadView) strings.viewOriginalScanToggle else strings.viewMaskedCopyToggle,
                 icon = Icons.Outlined.Visibility,
@@ -285,50 +478,7 @@ fun ScanWorkspaceScreen(
                 )
             }
 
-            // On-device privacy & blank-form inspection card
-            activePage?.let { page ->
-                val isApproved = page.inspection.verdict == PrivacyScanVerdict.APPROVED_BLANK_FORM
-                val verdictText = when (page.inspection.verdict) {
-                    PrivacyScanVerdict.APPROVED_BLANK_FORM ->
-                        if (page.inspection.maskedSensitiveRegionsCount > 0) {
-                            "${strings.scanApprovedMessage} (${page.inspection.maskedSensitiveRegionsCount} masked)"
-                        } else {
-                            strings.scanApprovedMessage
-                        }
-                    PrivacyScanVerdict.BLOCKED_FILLED_FORM -> strings.scanBlockedFilledMessage
-                    PrivacyScanVerdict.BLOCKED_PERSONAL_ID_CARD -> strings.scanBlockedIdCardMessage
-                    PrivacyScanVerdict.BLOCKED_FORBIDDEN_CREDENTIAL -> strings.scanBlockedCredentialMessage
-                }
-
-                Surface(
-                    color = Color.Transparent,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.5.dp, if (isApproved) palette.interactiveBorder else palette.accent)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = if (isApproved) Icons.Outlined.Shield else Icons.Outlined.WarningAmber,
-                            contentDescription = null,
-                            tint = if (isApproved) palette.text else palette.readableAccentText
-                        )
-                        Text(
-                            text = verdictText,
-                            color = if (isApproved) palette.text else palette.readableAccentText,
-                            fontSize = 20.sp,
-                            lineHeight = 26.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-
-            // Confirm Form Name & Save Draft
+            // Editable Form Name below preview
             OutlinedTextField(
                 value = scanState.formDisplayName,
                 onValueChange = onFormNameChange,
@@ -337,37 +487,6 @@ fun ScanWorkspaceScreen(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-
-            if (scanState.canProceedToReading) {
-                if (isAnalyzing) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(color = palette.accent)
-                    }
-                } else {
-                    ThinOutlinedButton(
-                        label = strings.confirmAndSaveScanButton,
-                        icon = Icons.Outlined.CheckCircle,
-                        onClick = onConfirmAndSaveScan,
-                        modifier = Modifier.fillMaxWidth(),
-                        accentBorder = true,
-                        accentText = true
-                    )
-                }
-            }
-
-            analysisError?.let { err ->
-                ErrorRecoveryCard(
-                    error = err,
-                    repeatLabel = strings.repeat,
-                    primaryActionLabel = "Continue with Built-In Offline Guide",
-                    onPrimaryAction = onFallbackOfflineTemplate,
-                    onSpeakNextStep = onSpeakMessage
-                )
-            }
         }
     }
 
@@ -419,8 +538,8 @@ fun ScanWorkspaceScreen(
                     onClick = {
                         showScanPanel = false
                         val nextPageNum = scanState.pages.size + 1
-                        onAddCapturedBitmaps(
-                            listOf(SampleBlankFormGenerator.createPracticeBlankBankSlip(nextPageNum))
+                        onAddPracticeBlankBitmap(
+                            SampleBlankFormGenerator.createPracticeBlankBankSlip(nextPageNum)
                         )
                     },
                     modifier = Modifier.fillMaxWidth()

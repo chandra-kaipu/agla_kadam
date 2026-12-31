@@ -9,9 +9,31 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field
 
 FORBIDDEN_CREDENTIAL_PATTERN = re.compile(
-    r"\b(otp|one\s+time\s+password|cvv|cvc|pin|mpin|tpin|atm\s+pin|upi\s+pin|password|passcode)\b",
+    r"\b(otp|one\s+time\s+password|cvv|cvc|pin|mpin|tpin|atm\s+pin|upi\s+pin|password|passcode|security\s+code|netbanking\s+password)\b",
     re.IGNORECASE,
 )
+
+POSTAL_PIN_CODE_PATTERN = re.compile(
+    r"\b(?:postal[\s-]+)?pin[\s-]*code\b",
+    re.IGNORECASE,
+)
+
+SAFETY_DISCLAIMER_PATTERN = re.compile(
+    r"\b(?:never|do\s+not|don't|dont|please\s+do\s+not|avoid)\s+(?:share|disclose|tell|reveal|give|write|enter|type|mention|provide)\b[^.!?;]*",
+    re.IGNORECASE,
+)
+
+
+def is_forbidden_credential_field(field_name: str, instruction: str = "") -> bool:
+    """
+    Returns True only when a field name or instruction actively asks for a forbidden secret
+    (OTP, PIN, CVV, password). Postal 'PIN Code' / 'Pin-Code' and safety warnings are allowed.
+    """
+    cleaned_name = POSTAL_PIN_CODE_PATTERN.sub(" ", SAFETY_DISCLAIMER_PATTERN.sub(" ", field_name))
+    if FORBIDDEN_CREDENTIAL_PATTERN.search(cleaned_name):
+        return True
+    cleaned_inst = POSTAL_PIN_CODE_PATTERN.sub(" ", SAFETY_DISCLAIMER_PATTERN.sub(" ", instruction))
+    return bool(FORBIDDEN_CREDENTIAL_PATTERN.search(cleaned_inst))
 
 OFFICIAL_ALLOWED_DOMAIN_SUFFIXES = (
     ".gov.in",
@@ -88,7 +110,7 @@ def validate_form_analysis_payload(payload: FormAnalysisModel) -> tuple[FormAnal
     valid_fields: list[DetectedFieldModel] = []
 
     for field in payload.fields:
-        if FORBIDDEN_CREDENTIAL_PATTERN.search(field.field_name) or FORBIDDEN_CREDENTIAL_PATTERN.search(field.instruction):
+        if is_forbidden_credential_field(field.field_name, field.instruction):
             warnings.append(f"Blocked forbidden credential field: {field.field_name}")
             continue
         if field.page > payload.total_pages:

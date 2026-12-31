@@ -2,6 +2,9 @@ package com.aglakadam.app.core.model
 
 enum class AppErrorKind {
     NO_INTERNET,
+    SERVER_UNREACHABLE,
+    BACKEND_NOT_CONFIGURED,
+    BACKEND_BUSY,
     BAD_PHOTO,
     UNHEARD_SPEECH,
     MODEL_FAILURE,
@@ -30,8 +33,26 @@ object AppErrorCatalog {
         AppErrorKind.NO_INTERNET -> AppErrorRecovery(
             kind = kind,
             title = "No Internet Connection",
-            message = "You are offline. You can still use built-in form guides, rupee word converter, mock test, and offline complaint PDF.",
+            message = "You are offline. Turn on mobile data or Wi-Fi, or continue with our general guide below.",
             spokenNextStep = "No internet connection. Please check mobile data or Wi-Fi, or tap Continue Offline Guide."
+        )
+        AppErrorKind.SERVER_UNREACHABLE -> AppErrorRecovery(
+            kind = kind,
+            title = "Server Not Reachable",
+            message = "Could not reach the form reading service. Please check your connection and try again shortly.",
+            spokenNextStep = "The form reading server cannot be reached right now. Please try again in a moment."
+        )
+        AppErrorKind.BACKEND_NOT_CONFIGURED -> AppErrorRecovery(
+            kind = kind,
+            title = "Cloud Reading Not Ready",
+            message = "The cloud form reader is not configured on the server yet. Please use general guidance or ask counter staff.",
+            spokenNextStep = "Cloud form reading is not ready on the server right now. You can continue with general guidance or ask counter staff."
+        )
+        AppErrorKind.BACKEND_BUSY -> AppErrorRecovery(
+            kind = kind,
+            title = "Form Reader Busy",
+            message = "Too many people are using the form reader right now. Wait a moment and tap Retry, or ask counter staff.",
+            spokenNextStep = "The form reader is busy right now. Please wait a few seconds and try again."
         )
         AppErrorKind.BAD_PHOTO -> AppErrorRecovery(
             kind = kind,
@@ -47,9 +68,9 @@ object AppErrorCatalog {
         )
         AppErrorKind.MODEL_FAILURE -> AppErrorRecovery(
             kind = kind,
-            title = "Form Reader Busy",
-            message = "The cloud AI helper could not finish reading right now${if (detail.isNotBlank()) " ($detail)" else ""}. You can retry, use offline template guide, or ask counter staff.",
-            spokenNextStep = "The form helper is busy right now. Please tap Try Again, use the offline guide, or ask counter staff."
+            title = "Could Not Read This Form",
+            message = "The helper could not read the form cleanly just now. You can scan again or ask counter staff.",
+            spokenNextStep = "I could not read the form right now. Please try scanning again or ask counter staff."
         )
         AppErrorKind.PERMISSION_DENIED -> AppErrorRecovery(
             kind = kind,
@@ -63,8 +84,26 @@ object AppErrorCatalog {
         AppErrorKind.NO_INTERNET -> AppErrorRecovery(
             kind = kind,
             title = "इंटरनेट नहीं है",
-            message = "आप ऑफलाइन हैं। फिर भी आप ऑफलाइन फॉर्म गाइड, रुपये शब्द कनवर्टर, मॉक टेस्ट और शिकायत PDF उपयोग कर सकते हैं।",
-            spokenNextStep = "इंटरनेट नहीं है। कृपया मोबाइल डेटा जांचें या ऑफलाइन गाइड चुनें।"
+            message = "आप ऑफलाइन हैं। कृपया मोबाइल डेटा या वाई-फाई चालू करें, या नीचे सामान्य मदद देखें।",
+            spokenNextStep = "इंटरनेट नहीं है। कृपया मोबाइल डेटा जांचें या सामान्य गाइड चुनें।"
+        )
+        AppErrorKind.SERVER_UNREACHABLE -> AppErrorRecovery(
+            kind = kind,
+            title = "सर्वर से संपर्क नहीं हो सका",
+            message = "फॉर्म पढ़ने वाले सर्वर तक अभी जुड़ाव नहीं हो पाया। कृपया थोड़ी देर बाद फिर से कोशिश करें।",
+            spokenNextStep = "अभी सर्वर से जुड़ाव नहीं हो पा रहा है। कृपया कुछ समय बाद फिर कोशिश करें।"
+        )
+        AppErrorKind.BACKEND_NOT_CONFIGURED -> AppErrorRecovery(
+            kind = kind,
+            title = "क्लाउड रीडर तैयार नहीं है",
+            message = "सर्वर पर क्लाउड AI सेटअप अभी पूरा नहीं है। कृपया सामान्य जानकारी देखें या काउंटर कर्मचारी से पूछें।",
+            spokenNextStep = "क्लाउड फॉर्म रीडर अभी तैयार नहीं है। कृपया काउंटर कर्मचारी से मदद लें।"
+        )
+        AppErrorKind.BACKEND_BUSY -> AppErrorRecovery(
+            kind = kind,
+            title = "फॉर्म रीडर व्यस्त है",
+            message = "अभी बहुत अनुरोध आ रहे हैं। कृपया एक मिनट रुककर दोबारा कोशिश करें।",
+            spokenNextStep = "फॉर्म रीडर अभी व्यस्त है। कृपया कुछ सेकंड रुककर दोबारा कोशिश करें।"
         )
         AppErrorKind.BAD_PHOTO -> AppErrorRecovery(
             kind = kind,
@@ -80,9 +119,9 @@ object AppErrorCatalog {
         )
         AppErrorKind.MODEL_FAILURE -> AppErrorRecovery(
             kind = kind,
-            title = "AI सहायक व्यस्त है",
-            message = "अभी क्लाउड AI फॉर्म नहीं पढ़ सका। दोबारा कोशिश करें, ऑफलाइन गाइड चुनें, या काउंटर कर्मचारी से पूछें।",
-            spokenNextStep = "AI सहायक अभी उपलब्ध नहीं है। दोबारा कोशिश करें या ऑफलाइन गाइड इस्तेमाल करें।"
+            title = "फॉर्म पढ़ा नहीं जा सका",
+            message = "अभी फॉर्म साफ पढ़ा नहीं जा सका। कृपया दोबारा स्कैन करें या काउंटर कर्मचारी से पूछें।",
+            spokenNextStep = "अभी फॉर्म पढ़ा नहीं जा सका। कृपया दोबारा कोशिश करें या काउंटर कर्मचारी से पूछें।"
         )
         AppErrorKind.PERMISSION_DENIED -> AppErrorRecovery(
             kind = kind,
@@ -96,8 +135,26 @@ object AppErrorCatalog {
         AppErrorKind.NO_INTERNET -> AppErrorRecovery(
             kind = kind,
             title = "ఇంటర్నెట్ కనెక్షన్ లేదు",
-            message = "మీరు ఆఫ్‌లైన్‌లో ఉన్నారు. అయినా ఆఫ్‌లైన్ గైడ్, రూపాయి పదాలు, మాక్ టెస్ట్ మరియు ఫిర్యాదు PDF వాడవచ్చు.",
+            message = "మీరు ఆఫ్‌లైన్‌లో ఉన్నారు. మొబైల్ డేటా లేదా వై-ఫై ఆన్ చేయండి, లేదా సాధారణ మార్గదర్శి చూడండి.",
             spokenNextStep = "ఇంటర్నెట్ లేదు. దయచేసి డేటా చెక్ చేయండి లేదా ఆఫ్‌లైన్ గైడ్ ఎంచుకోండి."
+        )
+        AppErrorKind.SERVER_UNREACHABLE -> AppErrorRecovery(
+            kind = kind,
+            title = "సర్వర్ అందుబాటులో లేదు",
+            message = "ఫారం చదివే సర్వర్‌కు కనెక్ట్ కాలేకపోయాము. దయచేసి కాసేపటి తర్వాత మళ్ళీ ప్రయత్నించండి.",
+            spokenNextStep = "ఫారం చదివే సర్వర్ ఇప్పుడు అందుబాటులో లేదు. కాసేపటి తర్వాత మళ్ళీ ప్రయత్నించండి."
+        )
+        AppErrorKind.BACKEND_NOT_CONFIGURED -> AppErrorRecovery(
+            kind = kind,
+            title = "క్లౌడ్ రీడర్ సిద్ధంగా లేదు",
+            message = "సర్వర్‌లో క్లౌడ్ AI సెటప్ ఇంకా పూర్తి కాలేదు. సాధారణ మార్గదర్శి వాడండి లేదా కౌంటర్ సిబ్బందిని అడగండి.",
+            spokenNextStep = "క్లౌడ్ ఫారం రీడర్ ఇంకా సిద్ధంగా లేదు. దయచేసి కౌంటర్ సిబ్బంది సహాయం తీసుకోండి."
+        )
+        AppErrorKind.BACKEND_BUSY -> AppErrorRecovery(
+            kind = kind,
+            title = "ఫారం రీడర్ బిజీగా ఉంది",
+            message = "ప్రస్తుతం చాలా మంది ఉపయోగిస్తున్నారు. కొన్ని సెకన్లు ఆగి మళ్ళీ ప్రయత్నించండి.",
+            spokenNextStep = "ఫారం రీడర్ ఇప్పుడు బిజీగా ఉంది. కాసేపు ఆగి మళ్ళీ ప్రయత్నించండి."
         )
         AppErrorKind.BAD_PHOTO -> AppErrorRecovery(
             kind = kind,
@@ -113,9 +170,9 @@ object AppErrorCatalog {
         )
         AppErrorKind.MODEL_FAILURE -> AppErrorRecovery(
             kind = kind,
-            title = "AI సహాయకుడు బిజీగా ఉన్నాడు",
-            message = "ప్రస్తుతం క్లౌడ్ AI ఫారాన్ని చదవలేకపోయింది. మళ్ళీ ప్రయత్నించండి, ఆఫ్‌లైన్ గైడ్ వాడండి, లేదా సిబ్బందిని అడగండి.",
-            spokenNextStep = "AI సహాయకుడు ఇప్పుడు అందుబాటులో లేదు. మళ్ళీ ప్రయత్నించండి లేదా ఆఫ్‌లైన్ గైడ్ వాడండి."
+            title = "ఫారాన్ని చదవలేకపోయాము",
+            message = "ప్రస్తుతం ఫారం స్పష్టంగా చదవలేకపోయాము. మళ్ళీ ప్రయత్నించండి లేదా కౌంటర్ సిబ్బందిని అడగండి.",
+            spokenNextStep = "ప్రస్తుతం ఫారం చదవలేకపోయాము. మళ్ళీ ప్రయత్నించండి లేదా సిబ్బందిని అడగండి."
         )
         AppErrorKind.PERMISSION_DENIED -> AppErrorRecovery(
             kind = kind,

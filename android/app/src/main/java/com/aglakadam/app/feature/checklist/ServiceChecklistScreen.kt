@@ -176,7 +176,7 @@ fun ServiceChecklistScreen(
         )
 
         ThinOutlinedButton(
-            label = "Guided Box-by-Box Guide (Offline Template)",
+            label = strings.generalChecklistGuideButton,
             icon = Icons.AutoMirrored.Outlined.ArrowForward,
             onClick = { onStartGuidedOfflineTemplate(guidance.title) },
             modifier = Modifier.fillMaxWidth()

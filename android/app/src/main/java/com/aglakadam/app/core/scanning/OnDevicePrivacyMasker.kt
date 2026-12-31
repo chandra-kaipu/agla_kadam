@@ -61,13 +61,10 @@ object OnDevicePrivacyMasker {
         precheck: PrecheckOutcome
     ): Pair<PrivacyScanVerdict, List<OcrBoxSpan>> {
         val fullText = lines.joinToString("\n") { it.text }
-        if (SensitiveFieldPolicy.isForbiddenCredentialRequest(fullText)) {
-            return PrivacyScanVerdict.BLOCKED_FORBIDDEN_CREDENTIAL to findSensitiveBoxes(lines)
-        }
-        if (SensitiveFieldPolicy.containsBlockedPersonalIdDocument(fullText)) {
-            return PrivacyScanVerdict.BLOCKED_PERSONAL_ID_CARD to findSensitiveBoxes(lines)
-        }
         val sensitiveBoxes = findSensitiveBoxes(lines)
+        if (SensitiveFieldPolicy.containsBlockedPersonalIdDocument(fullText)) {
+            return PrivacyScanVerdict.BLOCKED_PERSONAL_ID_CARD to sensitiveBoxes
+        }
         val containsWrittenAadhaarOrPan = lines.any {
             aadhaarPattern.containsMatchIn(it.text) || panPattern.containsMatchIn(it.text)
         }
@@ -114,22 +111,27 @@ object OnDevicePrivacyMasker {
                     "Blank form verified; ${sensitiveBoxes.size} number region(s) masked before upload."
                 }
             PrivacyScanVerdict.BLOCKED_FILLED_FORM ->
-                "This paper appears already filled. Scan a blank form only."
+                "This paper looks possibly filled. Is this paper blank?"
             PrivacyScanVerdict.BLOCKED_PERSONAL_ID_CARD ->
                 "Aadhaar or PAN cards cannot be uploaded. Scan the blank form instead."
             PrivacyScanVerdict.BLOCKED_FORBIDDEN_CREDENTIAL ->
                 "Screens or slips mentioning OTP, PIN, CVV, or password are blocked for safety."
         }
 
+        val inspection = PrivacyInspectionResult(
+            verdict = verdict,
+            maskedSensitiveRegionsCount = sensitiveBoxes.size,
+            detectedOcrSnippetCount = ocrLines.size,
+            precheck = precheck,
+            reasonMessage = reason
+        )
+        ScanFlowLog.d(
+            "verdict=${inspection.verdict} reason=\"${inspection.reasonMessage}\" " +
+                "ocrLines=${inspection.detectedOcrSnippetCount} maskedRegions=${inspection.maskedSensitiveRegionsCount}"
+        )
         return MaskedBitmapResult(
             uploadBitmap = uploadBitmap,
-            inspection = PrivacyInspectionResult(
-                verdict = verdict,
-                maskedSensitiveRegionsCount = sensitiveBoxes.size,
-                detectedOcrSnippetCount = ocrLines.size,
-                precheck = precheck,
-                reasonMessage = reason
-            )
+            inspection = inspection
         )
     }
 

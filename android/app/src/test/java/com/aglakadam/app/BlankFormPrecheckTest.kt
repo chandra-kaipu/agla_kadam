@@ -2,6 +2,11 @@ package com.aglakadam.app
 
 import com.aglakadam.app.core.scanning.BlankFormPrecheck
 import com.aglakadam.app.core.scanning.LiveScanGuidance
+import com.aglakadam.app.core.scanning.PrecheckOutcome
+import com.aglakadam.app.core.scanning.PrivacyInspectionResult
+import com.aglakadam.app.core.scanning.PrivacyScanVerdict
+import com.aglakadam.app.core.scanning.ScanSessionState
+import com.aglakadam.app.core.scanning.ScannedFormPage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -71,5 +76,62 @@ class BlankFormPrecheckTest {
         }
         val blueOutcome = BlankFormPrecheck.inspectPixelGrid(bluePixels, w, h)
         assertTrue(blueOutcome.likelyAlreadyFilled)
+    }
+
+    @Test
+    fun bluePrintedBlankFormAllowsUserConfirmationAndProceeds() {
+        val w = 240
+        val h = 320
+        val white = (0xFF shl 24) or (250 shl 16) or (250 shl 8) or 250
+        val bluePrint = (0xFF shl 24) or (25 shl 16) or (75 shl 8) or 195
+
+        // Simulate a clean blank form printed in blue ink (~6.6% blue ratio)
+        val bluePrintedForm = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if (y % 15 == 0) bluePrint else white
+        }
+        val precheck = BlankFormPrecheck.inspectPixelGrid(bluePrintedForm, w, h)
+        assertTrue(precheck.blueInkRatio > 0.05f)
+        assertTrue(precheck.likelyAlreadyFilled)
+
+        val flaggedPage = ScannedFormPage(
+            pageId = "p1",
+            pageNumber = 1,
+            previewImagePath = "preview.jpg",
+            uploadMaskedImagePath = "masked.jpg",
+            inspection = PrivacyInspectionResult(
+                verdict = PrivacyScanVerdict.BLOCKED_FILLED_FORM,
+                maskedSensitiveRegionsCount = 0,
+                detectedOcrSnippetCount = 6,
+                precheck = precheck,
+                reasonMessage = "This paper looks possibly filled. Is this paper blank?"
+            )
+        )
+
+        val beforeConfirm = ScanSessionState(
+            sessionId = "s1",
+            serviceCode = "BANK_DEPOSIT",
+            formDisplayName = "SBI Slip",
+            pages = listOf(flaggedPage)
+        )
+        assertTrue(flaggedPage.needsBlankConfirmation)
+        assertFalse(beforeConfirm.canProceedToReading)
+
+        // User confirms "Yes, it is blank"
+        val afterConfirm = beforeConfirm.copy(
+            pages = listOf(flaggedPage.copy(userConfirmedBlank = true))
+        )
+        assertTrue(afterConfirm.canProceedToReading)
+
+        // Aadhaar / PAN ID card remains hard-blocked and cannot proceed
+        val hardBlockedIdPage = flaggedPage.copy(
+            pageId = "p2",
+            inspection = flaggedPage.inspection.copy(verdict = PrivacyScanVerdict.BLOCKED_PERSONAL_ID_CARD),
+            userConfirmedBlank = true
+        )
+        val idSession = beforeConfirm.copy(pages = listOf(hardBlockedIdPage))
+        assertTrue(hardBlockedIdPage.isHardBlocked)
+        assertFalse(idSession.canProceedToReading)
     }
 }

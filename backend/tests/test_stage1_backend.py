@@ -113,11 +113,26 @@ class Stage1BackendTests(unittest.TestCase):
                     instruction="Invalid coordinates",
                     confidence=0.90,
                 ),
+                DetectedFieldModel(
+                    field_id="f4",
+                    field_name="Pin-Code",
+                    page=1,
+                    box=NormalizedBoxModel(ymin=320, xmin=100, ymax=370, xmax=500),
+                    instruction="Write postal PIN Code.",
+                    confidence=0.94,
+                ),
+                DetectedFieldModel(
+                    field_id="f5",
+                    field_name="Mobile Number",
+                    page=1,
+                    box=NormalizedBoxModel(ymin=390, xmin=100, ymax=440, xmax=500),
+                    instruction="Write your phone number. Never share your OTP, PIN or password.",
+                    confidence=0.93,
+                ),
             ],
         )
         sanitized, warnings = validate_form_analysis_payload(raw)
-        self.assertEqual(len(sanitized.fields), 1)
-        self.assertEqual(sanitized.fields[0].field_id, "f1")
+        self.assertEqual([f.field_id for f in sanitized.fields], ["f1", "f4", "f5"])
         self.assertIsNone(sanitized.source_url)
         self.assertGreaterEqual(len(warnings), 3)
         self.assertTrue(is_official_source_url("https://sarathi.parivahan.gov.in/sarathiservice/"))

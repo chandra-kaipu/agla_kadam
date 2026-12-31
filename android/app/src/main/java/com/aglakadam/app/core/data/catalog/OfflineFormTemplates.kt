@@ -3,35 +3,51 @@ package com.aglakadam.app.core.data.catalog
 import com.aglakadam.app.core.model.AppLanguage
 import com.aglakadam.app.core.model.DetectedFormField
 import com.aglakadam.app.core.model.FormAnalysisResponse
+import com.aglakadam.app.core.model.FormAnalysisSource
 import com.aglakadam.app.core.model.NormalizedBox
 import com.aglakadam.app.core.model.ServiceDestination
 
 /**
- * Built-in verified blank form templates used when:
- * 1. The user practices with the built-in Sample Blank Bank Slip, OR
- * 2. The user is offline or declined Cloud AI consent.
+ * Built-in general checklists and the sample practice slip template.
+ * Templates are flagged as GENERAL_OFFLINE_GUIDANCE unless explicitly requested
+ * for the synthetic practice slip (isPracticeSlip = true).
  */
 object OfflineFormTemplates {
 
     fun templateForService(
         destination: ServiceDestination,
         language: AppLanguage,
-        formNameOverride: String? = null
-    ): FormAnalysisResponse = when (destination) {
-        ServiceDestination.BANK_DEPOSIT,
-        ServiceDestination.BANK_CAMERA -> sampleBankDepositTemplate(language, formNameOverride)
-        ServiceDestination.BANK_BORROW -> bankBorrowTemplate(language, formNameOverride)
-        ServiceDestination.BANK_TRANSFER -> bankTransferTemplate(language, formNameOverride)
-        ServiceDestination.CAR_LEARNER_LICENSE,
-        ServiceDestination.CAR_DL_RENEWAL -> rtoForm2Template(destination, language, formNameOverride)
-        ServiceDestination.CAR_OWNERSHIP_TRANSFER -> rtoOwnershipTemplate(language, formNameOverride)
-        ServiceDestination.POLICE_LOST_ITEM,
-        ServiceDestination.POLICE_WRITTEN_COMPLAINT -> policeApplicationTemplate(destination, language, formNameOverride)
+        formNameOverride: String? = null,
+        isPracticeSlip: Boolean = false
+    ): FormAnalysisResponse {
+        if (isPracticeSlip) {
+            return sampleBankDepositTemplate(
+                language = language,
+                overrideName = formNameOverride,
+                analysisSource = FormAnalysisSource.PRACTICE_SAMPLE_TEMPLATE
+            )
+        }
+        return when (destination) {
+            ServiceDestination.BANK_DEPOSIT,
+            ServiceDestination.BANK_CAMERA -> sampleBankDepositTemplate(
+                language = language,
+                overrideName = formNameOverride,
+                analysisSource = FormAnalysisSource.GENERAL_OFFLINE_GUIDANCE
+            )
+            ServiceDestination.BANK_BORROW -> bankBorrowTemplate(language, formNameOverride)
+            ServiceDestination.BANK_TRANSFER -> bankTransferTemplate(language, formNameOverride)
+            ServiceDestination.CAR_LEARNER_LICENSE,
+            ServiceDestination.CAR_DL_RENEWAL -> rtoForm2Template(destination, language, formNameOverride)
+            ServiceDestination.CAR_OWNERSHIP_TRANSFER -> rtoOwnershipTemplate(language, formNameOverride)
+            ServiceDestination.POLICE_LOST_ITEM,
+            ServiceDestination.POLICE_WRITTEN_COMPLAINT -> policeApplicationTemplate(destination, language, formNameOverride)
+        }
     }
 
     private fun sampleBankDepositTemplate(
         language: AppLanguage,
-        overrideName: String?
+        overrideName: String?,
+        analysisSource: FormAnalysisSource
     ): FormAnalysisResponse {
         // Coordinates aligned to SampleBlankFormGenerator.createPracticeBlankBankSlip(page=1)
         val boxes = listOf(
@@ -91,7 +107,8 @@ object OfflineFormTemplates {
             fields = fields,
             needsRescan = false,
             sourceUrl = "https://www.rbi.org.in/",
-            lastCheckedDate = ServiceChecklistCatalog.LAST_VERIFIED_DATE
+            lastCheckedDate = ServiceChecklistCatalog.LAST_VERIFIED_DATE,
+            analysisSource = analysisSource
         )
     }
 
@@ -297,7 +314,8 @@ object OfflineFormTemplates {
             fields = fields,
             needsRescan = false,
             sourceUrl = sourceUrl,
-            lastCheckedDate = ServiceChecklistCatalog.LAST_VERIFIED_DATE
+            lastCheckedDate = ServiceChecklistCatalog.LAST_VERIFIED_DATE,
+            analysisSource = FormAnalysisSource.GENERAL_OFFLINE_GUIDANCE
         )
     }
 }

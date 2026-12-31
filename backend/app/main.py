@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import base64
+import json
+from typing import Any
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.ai.prompts import build_complaint_organizer_prompt, build_form_extraction_prompt
@@ -67,9 +70,16 @@ async def enforce_rate_and_budget(request: Request, call_next):
     if request.url.path != "/health":
         client_ip = request.client.host if request.client else "unknown"
         if not rate_limiter.allow(client_ip):
-            raise HTTPException(status_code=429, detail="Rate limit exceeded; try again shortly.")
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Rate limit exceeded; try again shortly."},
+                headers={"Retry-After": "60"},
+            )
         if not cost_tracker.can_spend(0.0):
-            raise HTTPException(status_code=503, detail="Daily AI budget limit reached.")
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "Daily AI budget limit reached."},
+            )
     return await call_next(request)
 
 
@@ -109,8 +119,12 @@ def privacy_gate_check(req: PrivacyCheckRequest) -> dict[str, object]:
 
 
 @app.post("/v1/guardrail/validate-response")
-def validate_response(payload: FormAnalysisModel) -> dict[str, object]:
-    sanitized, warnings = validate_form_analysis_payload(payload)
+def validate_response(payload: dict[str, Any]) -> dict[str, object]:
+    try:
+        parsed = parse_validated_form_json(json.dumps(payload))
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid form analysis object: {exc}") from exc
+    sanitized, warnings = validate_form_analysis_payload(parsed)
     return {
         "analysis": sanitized.model_dump(),
         "warnings": warnings,
@@ -148,28 +162,33 @@ async def analyze_blank_forms(req: FormAnalyzeRequest) -> dict[str, object]:
 
     errors: list[str] = []
     call_result = None
+    parsed = None
 
     if google_elig.allowed:
         try:
-            call_result = await call_gemini_vision(settings, prompt, decoded_pages)
+            candidate = await call_gemini_vision(settings, prompt, decoded_pages)
+            cost_tracker.record_spend(candidate.estimated_cost_usd)
+            parsed = parse_validated_form_json(candidate.raw_text)
+            call_result = candidate
         except Exception as exc:
             errors.append(f"Primary Gemini error: {exc}")
 
-    if call_result is None and openrouter_elig.allowed:
+    if parsed is None and openrouter_elig.allowed:
         try:
-            call_result = await call_openrouter_chat(settings, prompt, decoded_pages)
+            candidate = await call_openrouter_chat(
+                settings,
+                prompt,
+                decoded_pages,
+                structured_json=True,
+            )
+            cost_tracker.record_spend(candidate.estimated_cost_usd)
+            parsed = parse_validated_form_json(candidate.raw_text)
+            call_result = candidate
         except Exception as exc:
             errors.append(f"Backup OpenRouter error: {exc}")
 
-    if call_result is None:
+    if parsed is None or call_result is None:
         raise HTTPException(status_code=502, detail=" ; ".join(errors) or "AI form analysis failed.")
-
-    cost_tracker.record_spend(call_result.estimated_cost_usd)
-
-    try:
-        parsed = parse_validated_form_json(call_result.raw_text)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Model returned invalid structured JSON: {exc}") from exc
 
     sanitized, warnings = validate_form_analysis_payload(parsed)
     return {
@@ -254,9 +273,9 @@ async def voice_turn_confirm(req: VoiceTurnRequest) -> dict[str, object]:
     Normalizes an elderly speaker's transcript for a specific form box and returns
     a calm readback prompt; blocks OTP/PIN/CVV/password fields immediately.
     """
-    from app.middleware.guardrails import FORBIDDEN_CREDENTIAL_PATTERN
+    from app.middleware.guardrails import is_forbidden_credential_field
 
-    if FORBIDDEN_CREDENTIAL_PATTERN.search(req.field_name):
+    if is_forbidden_credential_field(req.field_name):
         raise HTTPException(status_code=403, detail="Forbidden credential field blocked.")
 
     cleaned = req.user_transcript.strip()

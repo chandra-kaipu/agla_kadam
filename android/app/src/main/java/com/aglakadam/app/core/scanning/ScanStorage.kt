@@ -8,6 +8,7 @@ import android.media.ExifInterface
 import android.net.Uri
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.max
 
@@ -87,7 +88,8 @@ class ScanStorage(private val context: Context) {
     suspend fun processAndStorePage(
         sessionId: String,
         pageNumber: Int,
-        sourceBitmap: Bitmap
+        sourceBitmap: Bitmap,
+        isPracticeDummy: Boolean = false
     ): ScannedFormPage {
         val pageId = UUID.randomUUID().toString()
         val sessionDir = File(scansRoot, sessionId).apply { mkdirs() }
@@ -111,13 +113,27 @@ class ScanStorage(private val context: Context) {
             previewBitmap.recycle()
         }
 
-        return ScannedFormPage(
+        val page = ScannedFormPage(
             pageId = pageId,
             pageNumber = pageNumber,
             previewImagePath = previewFile.absolutePath,
             uploadMaskedImagePath = uploadFile.absolutePath,
-            inspection = maskedResult.inspection
+            inspection = maskedResult.inspection,
+            isPracticeDummy = isPracticeDummy
         )
+        ScanFlowLog.d(
+            String.format(
+                Locale.US,
+                "storedPage page=%d isDummy=%s verdict=%s darkInkRatio=%.4f blueInkRatio=%.4f reason=\"%s\"",
+                pageNumber,
+                isPracticeDummy,
+                maskedResult.inspection.verdict,
+                maskedResult.inspection.precheck.darkInkRatio,
+                maskedResult.inspection.precheck.blueInkRatio,
+                maskedResult.inspection.reasonMessage
+            )
+        )
+        return page
     }
 
     fun deletePageFiles(page: ScannedFormPage) {

@@ -3,17 +3,21 @@ package com.aglakadam.app.feature.guided
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
-import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
@@ -38,6 +42,7 @@ fun ReviewAndCounterScreen(
     language: AppLanguage,
     selectedState: String,
     strings: AppStrings,
+    onEditBox: (Int) -> Unit,
     onSpeakSummary: (String) -> Unit,
     onFinishHome: () -> Unit
 ) {
@@ -45,6 +50,7 @@ fun ReviewAndCounterScreen(
     val guidance = remember(destination, language, selectedState) {
         ServiceChecklistCatalog.getGuidance(destination, language, selectedState)
     }
+    val fields = remember(analysis) { analysis.validatedFields() }
 
     val counterDirection = when (destination) {
         ServiceDestination.BANK_DEPOSIT -> "Take this filled slip + cash/cheque + Passbook to the Cash / Deposit Counter and keep the stamped counterfoil."
@@ -58,28 +64,56 @@ fun ReviewAndCounterScreen(
         ServiceDestination.POLICE_WRITTEN_COMPLAINT -> "Submit 2 copies to the Station House Officer (SHO) / Duty Officer and ask for a stamped receiving copy."
     }
 
-    val signatureFields = analysis.fields.filter { it.inputKind == "signature" }
+    val signatureFields = fields.filter { it.inputKind == "signature" }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            text = "Final Review, Documents & Counter",
+            text = strings.reviewScreenTitle,
             color = palette.text,
             fontSize = 26.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.semantics { heading() }
         )
 
+        if (analysis.isGeneralGuidanceOnly) {
+            Surface(
+                color = Color.Transparent,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.5.dp, palette.accent)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = strings.generalGuidanceBadgeTitle,
+                        color = palette.readableAccentText,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = strings.generalGuidanceNotReadBody,
+                        color = palette.text,
+                        fontSize = 20.sp,
+                        lineHeight = 26.sp
+                    )
+                }
+            }
+        }
+
         ThinOutlinedButton(
-            label = "Read Full Review Aloud",
+            label = strings.reviewReadAloudButton,
             icon = Icons.AutoMirrored.Outlined.VolumeUp,
             onClick = {
                 val msg = buildString {
-                    append("${analysis.formName} complete. ")
-                    append("Signature place: ${signatureFields.firstOrNull()?.fieldName ?: "bottom of form"}. ")
-                    append("Counter step: $counterDirection")
+                    append("${analysis.formName}. ")
+                    append("${strings.reviewWhereToSignTitle}: ${signatureFields.firstOrNull()?.fieldName ?: "bottom of form"}. ")
+                    append("${strings.reviewWhichCounterTitle}: $counterDirection")
                 }
                 onSpeakSummary(msg)
             },
@@ -88,18 +122,25 @@ fun ReviewAndCounterScreen(
             accentText = true
         )
 
-        // Box-by-box review with sensitive values masked
-        analysis.fields.forEachIndexed { idx, field ->
+        // Box-by-box review with multi-page indicator, sensitive values masked, and tap-to-edit
+        fields.forEachIndexed { idx, field ->
             val rawAnswer = answersByFieldId[field.fieldId].orEmpty()
+            val isVolatile = SensitiveFieldPolicy.classifyFieldLabel(field.fieldName, field.inputKind) ==
+                SensitiveFieldPolicy.Classification.VOLATILE_RAM_ONLY
             val displayAnswer = when {
-                rawAnswer.isBlank() -> "[Check on paper]"
-                SensitiveFieldPolicy.classifyFieldLabel(field.fieldName) ==
-                    SensitiveFieldPolicy.Classification.VOLATILE_RAM_ONLY ->
-                    SensitiveFieldPolicy.maskValueForDisplay(rawAnswer)
-                else -> rawAnswer
+                field.inputKind == "signature" && rawAnswer.isBlank() -> strings.blankStatusSignAtCounter
+                rawAnswer.isBlank() && isVolatile -> strings.reviewVolatilePaperHint
+                rawAnswer.isBlank() -> strings.reviewCheckOnPaper
+                isVolatile -> SensitiveFieldPolicy.maskValueForDisplay(rawAnswer)
+                else -> SensitiveFieldPolicy.redactSensitiveTokens(rawAnswer)
             }
+            val pageText = strings.blankPageNumberTemplate.replace("{page}", field.page.toString())
 
             Surface(
+                onClick = { onEditBox(idx) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 72.dp),
                 color = Color.Transparent,
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, palette.subtleBorder)
@@ -110,12 +151,28 @@ fun ReviewAndCounterScreen(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = "Box ${idx + 1}: ${field.fieldName}",
-                        color = palette.readableAccentText,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (analysis.isGeneralGuidanceOnly) {
+                                "${idx + 1}. ${field.fieldName}"
+                            } else {
+                                "$pageText • Box ${idx + 1}: ${field.fieldName}"
+                            },
+                            color = palette.readableAccentText,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = null,
+                            tint = palette.readableAccentText
+                        )
+                    }
                     Text(
                         text = displayAnswer,
                         color = palette.text,
@@ -139,7 +196,7 @@ fun ReviewAndCounterScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "Where to Sign",
+                    text = strings.reviewWhereToSignTitle,
                     color = palette.readableAccentText,
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold
@@ -167,7 +224,7 @@ fun ReviewAndCounterScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "Which Counter to Visit",
+                    text = strings.reviewWhichCounterTitle,
                     color = palette.text,
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold
@@ -211,7 +268,7 @@ fun ReviewAndCounterScreen(
         }
 
         ThinOutlinedButton(
-            label = "Done — Back to Home",
+            label = strings.reviewDoneHomeButton,
             icon = Icons.Outlined.Home,
             onClick = onFinishHome,
             modifier = Modifier.fillMaxWidth(),

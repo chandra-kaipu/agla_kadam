@@ -18,13 +18,14 @@ Keep the `.jks` file and passwords outside the project repository (never commit 
 
 ## 3. Configure `keystore.properties` and Production Backend URL
 1. Copy `android/keystore.properties.example` to `android/keystore.properties` and enter your `.jks` path and passwords.
-2. In `android/app/build.gradle.kts`, update `release` `BACKEND_BASE_URL` from `"https://api.aglakadam.example.org/"` to your live HTTPS FastAPI domain (with `GEMINI_PAID_TIER_CONFIRMED=true` and `OPENROUTER_ENFORCE_ZDR=true` in server `.env`).
+2. Supply your real production HTTPS FastAPI domain via `-Paglakadam.releaseBackendUrl=https://api.yourdomain.in/` (or set `aglakadam.releaseBackendUrl` in `android/local.properties`). Release builds intentionally fail if the URL still points to the placeholder `https://api.aglakadam.example.org/` or uses non-HTTPS. On the backend server `.env`, enable `GEMINI_PAID_TIER_CONFIRMED=true` (when Cloud Billing is enabled) and/or `OPENROUTER_API_KEY` with `OPENROUTER_ENFORCE_ZDR=true`.
 
 ## 4. Build the Signed Release AAB
 ```powershell
 $env:JAVA_HOME = "C:\Users\kaipu\.jdks\jbr-21.0.11"
 Set-Location "c:\Users\kaipu\OneDrive\Desktop\aglakadam\android"
-& "C:\Users\kaipu\.gradle\wrapper\dists\gradle-8.10.2-bin\a04bxjujx95o3nb99gddekhwo\gradle-8.10.2\bin\gradle.bat" bundleRelease --offline --no-daemon
+& "C:\Users\kaipu\.gradle\wrapper\dists\gradle-8.10.2-bin\a04bxjujx95o3nb99gddekhwo\gradle-8.10.2\bin\gradle.bat" `
+  bundleRelease -Paglakadam.releaseBackendUrl=https://api.yourdomain.in/ --offline --no-daemon
 ```
 Signed AAB output path:
 `%LOCALAPPDATA%\AglaKadamBuild\app\outputs\bundle\release\app-release.aab`
